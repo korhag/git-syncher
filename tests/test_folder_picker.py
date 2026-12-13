@@ -15,7 +15,7 @@ class TestFolderPicker:
     def testExpandHomeAndQuotes(self) -> None:
         expanded = expandFolderPath("~/Projects/demo")
         assert Path(expanded) == Path.home() / "Projects" / "demo"
-        assert expandFolderPath('  "/tmp/repo"  ') == "/tmp/repo"
+        assert expandFolderPath('  "/tmp/repo"  ') == str(Path("/tmp/repo"))
         assert expandFolderPath("") == ""
 
     # --------------------------------------------------------

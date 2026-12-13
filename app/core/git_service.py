@@ -5,7 +5,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -668,13 +667,20 @@ class GitService:
             return status
 
         status.path_exists = True
-        if not self.isRepo(root):
+        probe = self._run(["rev-parse", "--is-inside-work-tree"], cwd=root)
+        if not probe.ok and "not a git repository" not in probe.stderr.lower():
+            status.unverified = True
+            status.error_message = "Could not check local repository"
+            return status
+        if not probe.ok or probe.stdout.strip() != "true":
             status.is_repo = False
             status.suggested_action = SuggestedAction.NOT_A_REPO
             return status
 
         status.is_repo = True
-        status.branch = self.detectBranch(root) or project.default_branch
+        current = self.detectBranch(root)
+        status.detached = not current
+        status.branch = current or project.default_branch
         status.remote_url = self.detectRemoteUrl(root) or project.remote_url
         # Do not overwrite project.default_branch from the checkout — that setting
         # is chosen in Edit project and drives checkoutSavedBranch on Save.
@@ -686,17 +692,36 @@ class GitService:
                 project=project,
                 timeout=60,
             )
-            status.remote_empty = self._detectRemoteEmpty(
-                root,
-                project,
-                fetch_ok=fetch_result.ok,
-            )
+            if fetch_result.ok:
+                status.remote_empty = not self._hasAnyOriginRefs(root)
+                status.cloud_checked = time.time()
+            elif (fetch_result.returncode != 124 and project.remote_url
+                  and project.remote_url != status.remote_url
+                  and self._confirmedEmpty(project, root)):
+                status.remote_empty = True
+                status.cloud_checked = time.time()
+            else:
+                status.unverified = True
+                reason = ActionMapper.mapError("fetch", fetch_result.stderr).title
+                status.error_message = (
+                    "Cloud check timed out" if fetch_result.returncode == 124
+                    else reason if reason in ("Authentication failed", "Network problem")
+                    else "Could not check cloud"
+                )
         else:
             status.remote_empty = not self._hasAnyOriginRefs(root)
 
-        status.changes = self.listChanges(root)
+        result = self._workingStatus(root)
+        if not result.ok:
+            status.unverified = True
+            status.error_message = "Could not check local files"
+        status.changes = self._parseChanges(result, self.worktreeRoot(root)) if result.stdout else []
         status.dirty = len(status.changes) > 0
-        status.has_local_commits = self._hasLocalCommits(root)
+        status.local_commit, status.local_time = self._commitTip(root, "HEAD")
+        status.has_local_commits = bool(status.local_commit) or self._hasLocalCommits(root)
+        if status.has_local_commits and not status.local_commit:
+            status.unverified = True
+            status.error_message = "Could not read local commit"
         ahead, behind, upstream_ok = self._aheadBehind(root, status.branch)
         status.ahead = ahead
         status.behind = behind
@@ -716,22 +741,22 @@ class GitService:
 
         status.last_tag = self._latestTag(root)
         status.changelog_version = ChangelogParser.readVersion(root)
-        # Prefer Git's default branch for "what's on GitHub" when it differs.
-        remote_version_branch = status.branch or project.default_branch
-        if status.diverges_from_default and status.remote_default_branch:
-            remote_version_branch = status.remote_default_branch
-        status.git_changelog_version = self.readRemoteChangelogVersion(
-            root,
-            remote_version_branch,
-        )
         compared = status.comparedGitBranch()
-        if compared and not status.remote_empty:
+        if compared and not status.remote_empty and not status.unverified:
+            status.cloud_commit, status.cloud_time = self._commitTip(
+                root, f"refs/remotes/origin/{compared}"
+            )
+            if not status.cloud_commit and (upstream_ok or status.diverges_from_default):
+                status.unverified = True
+                status.error_message = "Could not read cloud commit"
+            status.git_changelog_version = self.readRemoteChangelogVersion(root, compared)
             status.vs_git_files = self.listVsGitFiles(
                 root,
                 compared,
                 status.changes,
             )
-        status.suggested_action = self._suggestAction(status)
+        if not status.unverified:
+            status.suggested_action = self._suggestAction(status)
         return status
 
     # --------------------------------------------------------
@@ -756,37 +781,13 @@ class GitService:
                 return version
         return None
 
-    # --------------------------------------------------------
-    # Method: refreshAll
-    # Purpose: Fetch status for every project in parallel.
-    # --------------------------------------------------------
-    def refreshAll(
-        self,
-        projects: list[ProjectConfig],
-        fetch: bool = True,
-        max_workers: int = 6,
-    ) -> dict[str, ProjectStatus]:
-        results: dict[str, ProjectStatus] = {}
-        if not projects:
-            return results
-
-        workers = min(max_workers, max(1, len(projects)))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(self.getStatus, project, fetch): project.id
-                for project in projects
-            }
-            for future in as_completed(futures):
-                project_id = futures[future]
-                try:
-                    results[project_id] = future.result()
-                except Exception as exc:  # noqa: BLE001 — surface per-project
-                    results[project_id] = ProjectStatus(
-                        project_id=project_id,
-                        error_message=str(exc),
-                        suggested_action=SuggestedAction.UNKNOWN,
-                    )
-        return results
+    def _commitTip(self, root: Path, ref: str) -> tuple[str, int | None]:
+        result = self._run(["show", "-s", "--no-show-signature", "--format=%h %ct", ref, "--"], cwd=root)
+        if result.ok:
+            fields = result.stdout.split()
+            if len(fields) >= 2 and fields[1].isdigit():
+                return fields[0], int(fields[1])
+        return "", None
 
     # --------------------------------------------------------
     # Method: listChanges
@@ -794,20 +795,40 @@ class GitService:
     # --------------------------------------------------------
     def listChanges(self, path: str | Path) -> list[FileChange]:
         root = Path(path)
-        result = self._run(["status", "--porcelain", "-u"], cwd=root)
+        return self._parseChanges(self._workingStatus(root))
+
+    def worktreeRoot(self, root: Path) -> Path:
+        # Git porcelain always reports paths relative to the repository root.
+        result = self._run(["rev-parse", "--show-toplevel"], cwd=root)
+        if not result.ok or not result.stdout:
+            raise ValueError("Could not find the Git working folder.")
+        return Path(result.stdout.rstrip("\n"))
+
+    def _workingStatus(self, root: Path) -> GitResult:
+        return self._run(
+            ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            cwd=root,
+        )
+
+    def _parseChanges(self, result: GitResult, root: Path | None = None) -> list[FileChange]:
+        """Porcelain -z gives unquoted paths, with the destination first for renames."""
         if not result.ok:
             return []
         changes: list[FileChange] = []
-        for line in result.stdout.splitlines():
-            if not line or len(line) < 3:
+        records = iter(result.stdout.split("\0"))
+        for record in records:
+            if not record:
                 continue
-            xy = line[:2]
-            file_path = line[3:].strip()
-            if " -> " in file_path:
-                file_path = file_path.split(" -> ", 1)[1]
-            kind = self._classifyPorcelain(xy)
-            staged = xy[0] not in (" ", "?")
-            changes.append(FileChange(path=file_path, kind=kind, staged=staged))
+            xy, path = record[:2], record[3:]
+            old = next(records, "") if "R" in xy or "C" in xy else ""
+            change = FileChange(path, self._classifyPorcelain(xy), xy[0] not in (" ", "?"),
+                                old_path=old)
+            if root is not None and change.kind != FileChangeKind.DELETED:
+                try:
+                    change.modified_ns = (root / path).lstat().st_mtime_ns
+                except OSError:
+                    pass  # The path may have vanished since Git listed it.
+            changes.append(change)
         return changes
 
     # --------------------------------------------------------
@@ -829,7 +850,7 @@ class GitService:
         if not check.ok:
             return []
         result = self._run(
-            ["diff", "--name-status", "--no-renames", remote_ref],
+            ["diff", "--name-status", "-z", "--no-renames", remote_ref, "--"],
             cwd=root,
         )
         # git diff returns 1 when files differ; 0/1 are both usable output.
@@ -868,6 +889,9 @@ class GitService:
     # --------------------------------------------------------
     @staticmethod
     def parseNameStatusLines(text: str) -> list[tuple[str, str]]:
+        if "\0" in text:
+            fields = iter(text.rstrip("\0").split("\0"))
+            return list(zip(fields, fields))
         rows: list[tuple[str, str]] = []
         for raw in text.splitlines():
             line = raw.strip()
@@ -902,36 +926,6 @@ class GitService:
         if code in ("M", "T", "U", "C", "X", "B"):
             return VsGitPresence.BOTH_DIFFER
         return VsGitPresence.BOTH_DIFFER
-
-    # --------------------------------------------------------
-    # Method: getDiff
-    # Purpose: Unified diff for one file (staged + unstaged).
-    # --------------------------------------------------------
-    def getDiff(self, path: str | Path, file_path: str) -> str:
-        root = Path(path)
-        # Untracked files have no diff against HEAD — show content preview.
-        untracked = self._run(["ls-files", "--others", "--exclude-standard", "--", file_path], cwd=root)
-        if untracked.ok and untracked.stdout.strip():
-            target = root / file_path
-            try:
-                content = target.read_text(encoding="utf-8", errors="replace")
-            except OSError as exc:
-                return f"(Could not read file: {exc})"
-            preview = "\n".join(content.splitlines()[:200])
-            return f"--- /dev/null\n+++ b/{file_path}\n(untracked file preview)\n\n{preview}"
-
-        unstaged = self._run(["diff", "--", file_path], cwd=root)
-        staged = self._run(["diff", "--cached", "--", file_path], cwd=root)
-        parts: list[str] = []
-        if staged.stdout.strip():
-            parts.append(staged.stdout.strip())
-        if unstaged.stdout.strip():
-            parts.append(unstaged.stdout.strip())
-        if parts:
-            return "\n\n".join(parts)
-        # Deleted or binary fallback
-        against_head = self._run(["diff", "HEAD", "--", file_path], cwd=root)
-        return against_head.stdout or against_head.stderr or "(no textual diff)"
 
     # --------------------------------------------------------
     # Method: stageAll
@@ -2059,22 +2053,11 @@ class GitService:
         return any(line.strip() for line in result.stdout.splitlines())
 
     # --------------------------------------------------------
-    # Method: _detectRemoteEmpty
-    # Purpose: Prefer live ls-remote after a failed fetch so stale
-    #          origin/* refs cannot hide an empty Git remote.
-    # --------------------------------------------------------
-    def _detectRemoteEmpty(
-        self,
-        root: Path,
-        project: ProjectConfig,
-        fetch_ok: bool,
-    ) -> bool:
-        if fetch_ok:
-            return not self._hasAnyOriginRefs(root)
-        heads, _default, err = self.listRemoteBranches(project)
-        if not err:
-            return len(heads) == 0
-        return not self._hasAnyOriginRefs(root)
+    def _confirmedEmpty(self, project: ProjectConfig, root: Path) -> bool:
+        heads = self._runWithAuth(
+            ["ls-remote", "--heads", project.remote_url], root, project, timeout=5
+        )
+        return heads.ok and not heads.stdout.strip()
 
     # --------------------------------------------------------
     # Method: _hasLocalCommits
@@ -2280,13 +2263,15 @@ class GitService:
             return FileChangeKind.CONFLICT
         if xy == "??":
             return FileChangeKind.UNTRACKED
+        if xy == "AD":
+            return FileChangeKind.DELETED
         if xy[0] == "A" or xy[1] == "A":
             return FileChangeKind.ADDED
         if xy[0] == "D" or xy[1] == "D":
             return FileChangeKind.DELETED
         if xy[0] == "R" or xy[1] == "R":
             return FileChangeKind.RENAMED
-        if xy[0] == "M" or xy[1] == "M":
+        if "M" in xy or "T" in xy:
             return FileChangeKind.MODIFIED
         return FileChangeKind.UNKNOWN
 

@@ -66,6 +66,48 @@ The restart icon on the dashboard (**Update from Git and restart**) downloads th
 3. Use **Refresh** on the dashboard to check every project against Git.
 4. Open a project for commit, pull, push, per-file compare, or discard.
 
+### Checking projects
+
+Cards update as each check finishes. **Cancel** stops pending checks and keeps the results
+already received. **Retry** checks just the affected project. Checks run for up to 45
+seconds per project and 90 seconds for the dashboard. Closing allows up to 10 seconds
+for checks after any active Git operation finishes. If a project is unsynced or could
+not be verified, you can stay or close anyway.
+
+**Local commit** and **Cloud commit** show the commit dates of your checkout and
+the displayed remote branch in your computer's local time. When changes are pending,
+**Uncommitted** shows the most recent file modification time. A copy or checkout
+can also change this time. Deleted or unavailable files have no date and show a dash.
+Open a project for commit IDs and the time of the last successful cloud check.
+A cached cloud date comes from an earlier successful check during this session.
+
+### Reviewing a commit
+
+**Commit** opens a local preview with the newest changes first. **Compare** lets you
+review individual files and return to your draft. The commit includes all changes,
+including new files Git does not ignore and the latest versions of partially staged
+files. If changes are detected when you confirm, review the updated list and confirm
+again. Closing the preview leaves your files and staging area alone.
+
+### Comparing versions
+
+In Commit, **Compare** shows the last local commit alongside the file on disk.
+On the project page, switch to **Cloud vs current file** to include commits waiting
+to be pushed and differences fetched from the remote. The cloud date identifies
+the commit and the check time tells you when the app verified it.
+
+Each side has its own line numbers. **Added** lines appear only in the current
+file. **Removed** lines appear only in the selected commit. **Modified** pairs
+highlight the characters that changed. **Unchanged** lines provide context.
+
+Use the arrows to jump between edits or expand the gaps beyond the three
+surrounding lines. Closing Compare returns you to your draft.
+On narrow screens each pair stacks vertically. Binary files and files over 1 MB
+or 10,000 lines show an explanation. Long lines are shortened after 2,000
+characters and large comparisons are paged.
+
+### Working with projects
+
 Pull makes this folder identical to Git, even if the local branch name is wrong (for example local `main` when Git only has `master`). It asks for confirmation only when local commits or files would be deleted. Push sends this computer to Git, and asks for confirmation only when that would overwrite commits already on Git. Discarding a file and other destructive actions still ask as well.
 
 Open a project to see its branches as cards. The card for the branch this computer is on is highlighted. If Git has newer changes on that branch, the card says so and **Get update** makes this folder match it, asking only when local commits or files would be deleted. **Test on this computer** does the same for a branch you are not on. **Make winner** merges that branch into Git's default branch, keeps the winner's version where both changed the same lines, and updates Git. A checkbox (on by default) deletes the branch after it wins. **Discard branch** deletes a branch you no longer need on Git and on this computer, after you confirm. Git's default branch and the branch this computer is on cannot be discarded. In **Commit**, "Put this on a new branch" commits the change there and sends that branch to Git, for when you are not sure it belongs on the current branch yet.

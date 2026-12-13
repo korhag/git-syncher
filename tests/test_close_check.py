@@ -233,3 +233,25 @@ class TestCloseGuard:
             app._beginCloseCheck()
             warning.call_args.kwargs["on_continue"]()
             destroy.assert_called_once()
+
+
+def test_close_warns_for_unverified_projects():
+    app = TestCloseGuard._app()
+    app.store.projects = [_project("a", "Alpha")]
+    app.dashboard = MagicMock()
+    status = ProjectStatus("a", unverified=True, error_message="Check timed out")
+
+    def finish(on_finished):
+        on_finished({"a": status}, None)
+        return True
+
+    app.dashboard.refreshAll.side_effect = finish
+    with (
+        patch.object(GitSyncherApp, "_destroyWindow") as destroy,
+        patch("app.main.Dialogs.showWarningChoice") as warning,
+    ):
+        app._beginCloseCheck()
+        destroy.assert_not_called()
+        assert "Could not verify Alpha" in warning.call_args.kwargs["message"]
+        warning.call_args.kwargs["on_continue"]()
+        destroy.assert_called_once()

@@ -282,95 +282,6 @@ class Dialogs:
         page.show_dialog(dialog)
 
     # --------------------------------------------------------
-    # Method: showCommit
-    # Purpose: Commit message dialog with optional prefill.
-    #          A checkbox puts the commit on a new branch and sends
-    #          it to Git. on_commit receives (message, new_branch);
-    #          new_branch is empty for a normal commit.
-    #          validate_branch returns an empty string when the name
-    #          is usable, otherwise the error to show.
-    # --------------------------------------------------------
-    @staticmethod
-    def showCommit(
-        page: ft.Page,
-        suggested_message: str,
-        on_commit: Callable[[str, str], None],
-        validate_branch: Optional[Callable[[str], str]] = None,
-    ) -> None:
-        field = ft.TextField(
-            label="Commit message",
-            value=suggested_message,
-            multiline=True,
-            min_lines=2,
-            max_lines=5,
-            autofocus=True,
-        )
-        branch_field = ft.TextField(
-            label="Branch name",
-            hint_text="try/new-lighting",
-            visible=False,
-        )
-        error_text = ft.Text("", color=ft.Colors.RED_400, size=12)
-        commit_button = ft.FilledButton("Commit")
-
-        def toggle_branch(e: ft.ControlEvent) -> None:
-            checked = bool(e.control.value)
-            branch_field.visible = checked
-            commit_button.content = (
-                "Commit and send to Git" if checked else "Commit"
-            )
-            error_text.value = ""
-            page.update()
-
-        checkbox = ft.Checkbox(
-            label="Put this on a new branch (try it out first)",
-            value=False,
-            on_change=toggle_branch,
-        )
-
-        def handle_commit(_e: ft.ControlEvent) -> None:
-            message = (field.value or "").strip()
-            if not message:
-                error_text.value = "Commit message cannot be empty."
-                page.update()
-                return
-            new_branch = ""
-            if checkbox.value:
-                new_branch = (branch_field.value or "").strip()
-                if not new_branch:
-                    error_text.value = "Branch name cannot be empty."
-                    page.update()
-                    return
-                if validate_branch is not None:
-                    problem = validate_branch(new_branch)
-                    if problem:
-                        error_text.value = problem
-                        page.update()
-                        return
-            page.pop_dialog()
-            on_commit(message, new_branch)
-
-        commit_button.on_click = handle_commit
-
-        dialog = ft.AlertDialog(
-            modal=True,
-            scrollable=True,
-            title=ft.Text("Commit changes"),
-            content=ft.Column(
-                [field, checkbox, branch_field, error_text],
-                tight=True,
-                spacing=12,
-                width=dialogWidth(page, preferred=420),
-            ),
-            actions=[
-                ft.TextButton("Cancel", on_click=lambda _e: page.pop_dialog()),
-                commit_button,
-            ],
-            actions_alignment=ft.MainAxisAlignment.END,
-        )
-        page.show_dialog(dialog)
-
-    # --------------------------------------------------------
     # Method: showPushVersionSuggest
     # Purpose: When there is no Changelog, suggest next Git tag version.
     # --------------------------------------------------------
@@ -426,39 +337,6 @@ class Dialogs:
                 ft.FilledButton("Push and tag", on_click=push_and_tag),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
-        )
-        page.show_dialog(dialog)
-
-    # --------------------------------------------------------
-    # Method: showDiff
-    # Purpose: Show unified diff text for a file.
-    # --------------------------------------------------------
-    @staticmethod
-    def showDiff(page: ft.Page, file_path: str, diff_text: str) -> None:
-        dialog = ft.AlertDialog(
-            modal=True,
-            scrollable=True,
-            title=ft.Text(f"Compare: {file_path}"),
-            content=ft.Container(
-                content=ft.Column(
-                    [
-                        ft.Text(
-                            diff_text or "(empty)",
-                            selectable=True,
-                            font_family="Consolas",
-                            size=12,
-                        ),
-                    ],
-                    scroll=ft.ScrollMode.AUTO,
-                    expand=True,
-                ),
-                width=dialogWidth(page, preferred=640),
-                height=dialogHeight(page, preferred=420),
-                bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
-                padding=12,
-                border_radius=8,
-            ),
-            actions=[ft.TextButton("Close", on_click=lambda _e: page.pop_dialog())],
         )
         page.show_dialog(dialog)
 

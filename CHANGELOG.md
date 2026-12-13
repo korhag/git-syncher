@@ -5,6 +5,33 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.26.0] - 2026-12-13
+
+### Added
+
+- Compare shows the committed and current file side by side, with highlighted edits, line numbers, change navigation and expandable context. Narrow windows show Before and After stacked.
+- On the project page, switch between the local commit and the last verified cloud commit, including files that differ only in the cloud.
+
+## [1.25.0] - 2026-12-13
+
+### Added
+
+- Cards and project details show the latest modification time of uncommitted files alongside the local and cloud commit dates.
+- Review all pending files, their change types and dates before committing. Compare individual files without losing your message or branch choice.
+- If files or the current branch change while you review them, Commit shows the updated list and asks you to confirm again.
+
+## [1.24.0] - 2026-12-13
+
+### Added
+
+- Project cards update individually during refresh. Cancel outstanding checks or retry a single project.
+- Local and Cloud show the latest commit dates. Open a project for commit IDs and the last successful cloud check.
+
+### Fixed
+
+- Slow Git checks time out and release the app. Closing waits up to ten seconds for status checks and warns about unverified projects.
+- Failed cloud checks no longer show cached results as synced. Returning to the dashboard keeps completed checks.
+
 ## [1.23.2] - 2026-11-24
 
 ### Fixed

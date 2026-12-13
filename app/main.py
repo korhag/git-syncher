@@ -126,24 +126,26 @@ class GitSyncherApp:
         ) -> None:
             statuses = result if result is not None else dashboard.statuses
             names = unsyncedProjectNames(self.store.projects, statuses)
+            unknown = [
+                p.name for p in self.store.projects
+                if _error or p.id not in statuses or statuses[p.id].unverified
+            ]
+            if unknown:
+                self._showUnsyncedCloseWarning(names, unknown)
+                return
             if not names:
                 self._destroyWindow()
                 return
             self._showUnsyncedCloseWarning(names)
 
-        if dashboard.git.isGitAvailable():
-            started = dashboard.refreshAll(on_finished=after_scan)
-            if started:
-                return
-            self.busy.whenIdle(self._scanThenConfirmClose)
-            return
-        after_scan(dashboard.statuses, None)
+        if not dashboard.refreshAll(on_finished=after_scan):
+            after_scan(dashboard.statuses, RuntimeError("Check unavailable"))
 
     # --------------------------------------------------------
     # Method: _showUnsyncedCloseWarning
     # Purpose: Warning notification: close anyway or stay to sync.
     # --------------------------------------------------------
-    def _showUnsyncedCloseWarning(self, names: list[str]) -> None:
+    def _showUnsyncedCloseWarning(self, names: list[str], unknown=None) -> None:
         self._close_check_in_progress = False
         self._close_prompt_open = True
 
@@ -160,8 +162,12 @@ class GitSyncherApp:
 
         Dialogs.showWarningChoice(
             self.page,
-            title="Unsynced repositories",
-            message=closeWarningMessage(names),
+            title="Incomplete check" if unknown else "Unsynced repositories",
+            message=(
+                "Could not verify " + ", ".join(unknown) + ".\n\n"
+                + (closeWarningMessage(names) if names else "Close anyway?")
+                if unknown else closeWarningMessage(names)
+            ),
             stay_label="Stay and sync",
             continue_label="Close anyway",
             on_stay=stay,
@@ -227,6 +233,10 @@ class GitSyncherApp:
     # --------------------------------------------------------
     def showDashboard(self) -> None:
         self.clear()
+        if self.dashboard is not None:
+            self.root_content.content = self.dashboard.build()
+            self.page.update()
+            return
         self.dashboard = DashboardView(
             page=self.page,
             store=self.store,
@@ -269,6 +279,8 @@ class GitSyncherApp:
     # Purpose: Clear secrets from memory and return to unlock.
     # --------------------------------------------------------
     def lockVault(self) -> None:
+        if self.dashboard:
+            self.dashboard.dispose()
         self.store.lock()
         self.dashboard = None
         self.showUnlock()

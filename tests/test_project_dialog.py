@@ -111,11 +111,12 @@ def test_unchecked_non_repo_explains_save_and_allows_retry(dashboard, tmp_path):
 
     dashboard.git.initRepo.return_value = ActionOutcome("Initialized", "", success=True)
     dashboard.git.checkoutSavedBranch.return_value = ActionOutcome("Ready", "", success=True)
-    dashboard.refreshAll = Mock()
+    dashboard.check = Mock()
     init.value = True
     save.on_click(None)
     dashboard.git.initRepo.assert_called_once_with(str(tmp_path), "main")
     dashboard.store.addProject.assert_called_once()
+    dashboard.check.assert_called_once_with(dashboard.store.addProject.call_args.args[0])
     dashboard.page.pop_dialog.assert_called_once()
 
 

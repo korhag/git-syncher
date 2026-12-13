@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import os
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
 
 import flet as ft
 
+from app.core import refresh
 from app.core.actions import ActionChoice, ActionId, ActionOutcome
 from app.core.folder_picker import expandFolderPath, pickDirectory
 from app.core.git_service import GitService
@@ -15,6 +19,7 @@ from app.core.store import VaultStore
 from app.core.updater import UpdateResult, updateApp
 from app.models.account import VaultAccount, findAccountByKey
 from app.models.project import ProjectConfig, ProjectStatus, SuggestedAction
+from app.ui.activity import activityRows
 from app.ui.busy import BusyOverlay
 from app.ui.dialogs import Dialogs
 from app.ui.layout import dialogHeight, dialogWidth
@@ -34,11 +39,8 @@ _ACTION_META: dict[SuggestedAction, tuple[str, str]] = {
     SuggestedAction.UNKNOWN: ("Check", ft.Colors.GREY_400),
 }
 
-# Grid tiles stay at most this wide, so a wide window gets more columns.
-_CARD_MAX_EXTENT = 340
-# Width / height of each tile. Taller than 1.0 so two status lines and the
-# icon row fit without clipping.
-_CARD_ASPECT_RATIO = 1.55
+def folderKey(project: ProjectConfig) -> str:
+    return os.path.normcase(os.path.abspath(project.path))
 
 
 # ------------------------------------------------------------
@@ -79,15 +81,27 @@ class DashboardView:
         self.on_open_project = on_open_project
         self.on_lock = on_lock
         self.statuses: dict[str, ProjectStatus] = {}
+        self.pending: dict[str, asyncio.Task] = {}
+        self._slots = asyncio.Semaphore(6)
+        self._folders: dict[str, asyncio.Lock] = {}
+        self._batch: set[str] = set()
+        self._deadline = 0.0
+        self._closing = None
+        self._close_timer = None
+        self._disposed = False
+        self._settings: list[ft.Control] = []
+        self._pending_folders: set[str] = set()
         self.empty_state = self._buildEmptyState()
         self.card_grid = ft.GridView(
             expand=True,
-            max_extent=_CARD_MAX_EXTENT,
-            child_aspect_ratio=_CARD_ASPECT_RATIO,
+
             spacing=10,
             run_spacing=10,
             padding=2,
             scroll=ft.ScrollMode.AUTO,
+        )
+        self.cancel_button = ft.OutlinedButton(
+            "Cancel", icon=ft.Icons.CLOSE, visible=False, on_click=lambda _: self.cancel()
         )
         self.status_text = ft.Text("", size=12, color=ft.Colors.ON_SURFACE_VARIANT)
         self.refresh_button = ft.FilledButton(
@@ -114,6 +128,7 @@ class DashboardView:
                     [
                         self.status_text,
                         self.refresh_button,
+                        self.cancel_button,
                         ft.OutlinedButton(
                             "Accounts",
                             icon=ft.Icons.PERSON,
@@ -144,7 +159,11 @@ class DashboardView:
             tight=True,
         )
 
-        self._rebuildCards()
+        # Accounts, Add and Restart can change a running check's configuration.
+        self._settings = header.controls[1].controls[3:6]
+        self.page.on_resize = self._resize
+        self._resize()
+        self._renderProgress()
         footer = ft.Row(
             [
                 ft.Container(expand=True),
@@ -236,61 +255,127 @@ class DashboardView:
             )
 
     # --------------------------------------------------------
-    # Method: refreshAll
-    # Purpose: Re-query Git status for every saved project.
-    # Input: on_finished - optional callback after the scan (or
-    #        immediately when Git is missing).
-    # Output: bool - True when a background scan was started.
-    # --------------------------------------------------------
-    def refreshAll(
-        self,
-        on_finished: Optional[
-            Callable[[Optional[dict[str, ProjectStatus]], Optional[BaseException]], None]
-        ] = None,
-    ) -> bool:
-        if not self.git.isGitAvailable():
-            Dialogs.showSnack(self.page, "Git is not installed or not on PATH.", error=True)
-            if on_finished is not None:
-                on_finished(self.statuses, RuntimeError("git unavailable"))
+    def _resize(self, _event=None):
+        width = max(280, (self.page.width or self.page.window.width or 960) - 28)
+        count = max(1, int((width + 10) // 294))
+        self.card_grid.runs_count = count
+        self.card_grid.child_aspect_ratio = (width - 10 * (count - 1)) / count / 232
+
+    def checking(self, project: ProjectConfig) -> bool:
+        return folderKey(project) in self._pending_folders
+
+    def _renderProgress(self) -> None:
+        self._pending_folders = {
+            folderKey(p) for p in self.store.projects if p.id in self.pending
+        }
+        running = bool(self.pending)
+        self.refresh_button.visible = not running
+        self.cancel_button.visible = running
+        for control in self._settings:
+            control.disabled = running
+        total = len(self._batch)
+        if running:
+            left = [p.name for p in self.store.projects if p.id in self.pending]
+            msg = f"{total - len(self.pending)} of {total} checked"
+            if len(left) == 1:
+                msg += f" · Waiting for {left[0]}"
+            self.status_text.value = msg
+        elif total:
+            failed = sum(s.unverified for s in self.statuses.values())
+            self.status_text.value = (f"{failed} incomplete" if failed else
+                                      f"Checked {total} project{'s' if total != 1 else ''}")
+        else:
+            self.status_text.value = ""
+        self._rebuildCards()
+
+    def cancel(self, pid: str | None = None) -> None:
+        for key, task in self.pending.items():
+            if (pid is None or key == pid) and not task.cancelling():
+                task.cancel()
+
+    def dispose(self) -> None:
+        self._disposed = True
+        self.cancel()
+        self.page.on_resize = None
+        self.statuses.clear()
+
+    def refreshAll(self, on_finished=None) -> bool:
+        if self._disposed or self.busy.busy or not self.store.projects:
             return False
-
-        def work() -> dict[str, ProjectStatus]:
-            return self.git.refreshAll(self.store.projects, fetch=True)
-
-        def done(
-            result: Optional[dict[str, ProjectStatus]],
-            error: Optional[BaseException],
-        ) -> None:
-            self.refresh_button.disabled = False
-            if error is not None:
-                self.status_text.value = "Refresh failed"
-                Dialogs.showSnack(self.page, str(error), error=True)
-                self._rebuildCards()
-                self.page.update()
-                if on_finished is not None:
-                    on_finished(self.statuses, error)
-                return
-            self.statuses = result or {}
-            # Persist vault (e.g. remote URL detections); do not rewrite default_branch.
-            try:
-                self.store.save()
-            except Exception:
-                pass
-            count = len(self.store.projects)
-            self.status_text.value = f"Updated {count} project{'s' if count != 1 else ''}"
-            self._rebuildCards()
-            self.page.update()
-            if on_finished is not None:
-                on_finished(self.statuses, None)
-
-        self.refresh_button.disabled = True
-        self.status_text.value = "Refreshing…"
+        if on_finished:
+            self._closing = on_finished
+            self.busy.show("Checking before closing…")
+            self._close_timer = asyncio.get_running_loop().call_later(
+                refresh.CLOSE_SECONDS, self.cancel
+            )
+        reuse = set(self._batch) if self.pending else set()
+        for project in self.store.projects:
+            if project.id not in reuse:
+                self.check(project, render=False)
+        self._renderProgress()
         self.page.update()
-        if not self.busy.runOrSnack("Refreshing…", work, on_done=done):
-            self.refresh_button.disabled = False
-            self.page.update()
-            return False
         return True
+
+    def check(self, project: ProjectConfig, detail_done=None, render: bool = True) -> None:
+        """Run on the Flet event loop. Never issue two simultaneous fetches in one folder."""
+        pid = project.id
+        if self._disposed or pid in self.pending:
+            return
+        if not self.pending:
+            self._batch.clear()
+            self._deadline = asyncio.get_running_loop().time() + refresh.SCAN_SECONDS
+        self._batch.add(pid)
+        lock = self._folders.setdefault(folderKey(project), asyncio.Lock())
+        snapshot = replace(project)
+        deadline = self._deadline
+
+        async def work():
+            async with asyncio.timeout_at(deadline):
+                async with lock, self._slots:
+                    async with asyncio.timeout(refresh.PROJECT_SECONDS):
+                        return await refresh.runCheck(self.git, snapshot, detail_done is not None)
+
+        def finished(task):
+            self.pending.pop(pid)
+            if not self.pending:
+                self._folders.clear()
+            if self._disposed:
+                if not task.cancelled():
+                    task.exception()
+                return
+            old = self.statuses.get(pid)
+            branches = []
+            try:
+                status, branches = task.result()
+                if status.unverified:
+                    status = refresh.incomplete(pid, status.error_message, old, status)
+            except asyncio.CancelledError:
+                status = refresh.incomplete(pid, "Check cancelled", old)
+            except TimeoutError:
+                status = refresh.incomplete(pid, "Check timed out", old)
+            except Exception:
+                status = refresh.incomplete(pid, "Check failed", old)
+
+            try:
+                if self.store.getProject(pid) == snapshot:
+                    self.statuses[pid] = status
+                    if detail_done:
+                        detail_done(status, branches)
+                self._renderProgress()
+                self.page.update()
+            finally:
+                if not self.pending and self._closing:
+                    callback, self._closing = self._closing, None
+                    self._close_timer.cancel()
+                    self.busy.hide()
+                    callback(self.statuses, None)
+
+        task = asyncio.create_task(work())
+        self.pending[pid] = task
+        task.add_done_callback(finished)
+        if render:
+            self._renderProgress()
+            self.page.update()
 
     # --------------------------------------------------------
     # Method: _buildEmptyState
@@ -352,27 +437,24 @@ class DashboardView:
         action = status.suggested_action if status else SuggestedAction.UNKNOWN
         label, color = _ACTION_META.get(action, ("Check", ft.Colors.GREY_400))
 
-        branch_name = ""
-        status_sentence = "Not refreshed yet"
-        compare_lines: list[str] = []
-        if status:
-            compare_lines = status.dashboardCompareLines()
-            lines = status.plainStatusLines()
-            body_lines: list[str] = []
-            for line in lines:
-                if line.startswith("Branch: "):
-                    branch_name = line[len("Branch: ") :].strip()
-                else:
-                    body_lines.append(line)
-            if status.branch and not branch_name:
-                branch_name = status.branch
-            status_sentence = " · ".join(body_lines) if body_lines else status.summaryLabel()
+        branch_name = status.comparedGitBranch() if status else ""
+        pending = self.checking(project)
+        retry = status and status.unverified
+        if pending:
+            label, color = "Checking…", ft.Colors.PRIMARY
+        elif retry:
+            label, color = "Retry", ft.Colors.ORANGE_400
 
         def open_detail(_e: ft.ControlEvent, pid: str = project.id) -> None:
-            self.on_open_project(pid)
+            if not self.checking(project):
+                self.on_open_project(pid)
 
         def quick_action(_e: ft.ControlEvent, pid: str = project.id) -> None:
-            if action == SuggestedAction.MERGE:
+            if self.checking(project):
+                return
+            if retry:
+                self.check(project)
+            elif action == SuggestedAction.MERGE:
                 self.openMergeDialog(pid)
             else:
                 self.on_open_project(pid)
@@ -391,12 +473,7 @@ class DashboardView:
         elif project.remote_url:
             remote = project.remote_url
 
-        globe_branch = (
-            branch_name
-            or (status.branch if status else "")
-            or project.default_branch
-            or ""
-        )
+        globe_branch = branch_name or project.default_branch
 
         def open_remote(
             _e: ft.ControlEvent,
@@ -426,22 +503,6 @@ class DashboardView:
                 overflow=ft.TextOverflow.ELLIPSIS,
             ),
         ]
-        if branch_name:
-            title_row_controls.append(
-                ft.Container(
-                    content=ft.Text(
-                        branch_name,
-                        size=11,
-                        color=ft.Colors.ON_SURFACE_VARIANT,
-                        max_lines=1,
-                        overflow=ft.TextOverflow.ELLIPSIS,
-                    ),
-                    padding=ft.Padding.symmetric(horizontal=8, vertical=2),
-                    bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
-                    border_radius=10,
-                )
-            )
-
         icon_style = ft.ButtonStyle(padding=2)
         action_row = ft.Row(
             [
@@ -465,6 +526,7 @@ class DashboardView:
                     tooltip="Edit project",
                     icon_size=18,
                     style=icon_style,
+                    disabled=bool(self.pending),
                     on_click=edit_project,
                 ),
                 ft.IconButton(
@@ -488,16 +550,13 @@ class DashboardView:
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
         )
 
-        if compare_lines:
-            status_text = "\n".join(compare_lines)
-        else:
-            status_text = status_sentence
-        status_block = ft.Text(
-            status_text,
-            size=12,
-            max_lines=2,
-            overflow=ft.TextOverflow.ELLIPSIS,
-        )
+        lines = []
+        if status and (status.is_repo or status.cloud_commit):
+            lines.extend(activityRows(status, compact=True))
+        summary = "Checking…" if pending else status.cardSummary() if status else "Not refreshed yet"
+        lines.append(ft.Text(summary, size=12, color=color if retry else None,
+                             tooltip=summary, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS))
+        status_block = ft.Column(lines, spacing=4)
 
         accent = cardBorderColor(action)
         if accent is None:
@@ -512,6 +571,7 @@ class DashboardView:
             bgcolor=ft.Colors.SURFACE_CONTAINER,
             padding=10,
             ink=True,
+            disabled=pending,
             on_click=open_detail,
             content=ft.Column(
                 [
@@ -544,8 +604,9 @@ class DashboardView:
         def confirm() -> None:
             self.store.removeProject(project.id)
             self.statuses.pop(project.id, None)
+            self._batch.discard(project.id)
             Dialogs.showSnack(self.page, "Project removed from Syncher")
-            self._rebuildCards()
+            self._renderProgress()
             self.page.update()
 
         Dialogs.showYesNo(
@@ -711,14 +772,14 @@ class DashboardView:
                     self.page,
                     outcome.title + (f" — {outcome.message}" if outcome.message else ""),
                 )
-                self.refreshAll()
+                self.check(project)
                 return
             Dialogs.showChoice(
                 self.page,
                 outcome,
                 lambda aid: self._onMergeFailureChoice(project, aid),
             )
-            self.refreshAll()
+            self.check(project)
 
         self.busy.runOrSnack("Merging…", work, on_done=done)
 
@@ -743,14 +804,14 @@ class DashboardView:
                     self.store.save()
                 except Exception:
                     pass
-                self.refreshAll()
+                self.check(project)
                 return
             Dialogs.showChoice(
                 self.page,
                 outcome,
                 lambda aid: self._onMergeFailureChoice(project, aid),
             )
-            self.refreshAll()
+            self.check(project)
 
         self.busy.runOrSnack("Merging and pushing…", work, on_done=done)
 
@@ -772,7 +833,7 @@ class DashboardView:
                     self.store.save()
                 except Exception:
                     pass
-                self.refreshAll()
+                self.check(project)
                 return
             Dialogs.showSnack(self.page, outcome.message or outcome.title, error=True)
 
@@ -795,7 +856,7 @@ class DashboardView:
                     self.page,
                     outcome.title + (f" — {outcome.message}" if outcome.message else ""),
                 )
-                self.refreshAll()
+                self.check(project)
                 return
             Dialogs.showSnack(self.page, outcome.message or outcome.title, error=True)
 
@@ -1026,7 +1087,10 @@ class DashboardView:
     # Method: openAddProjectDialog
     # Purpose: Folder picker + Git settings form.
     # --------------------------------------------------------
-    def openAddProjectDialog(self, existing: Optional[ProjectConfig] = None) -> None:
+    def openAddProjectDialog(
+        self, existing: Optional[ProjectConfig] = None,
+        on_saved: Optional[Callable[[], None]] = None,
+    ) -> None:
         editing = existing is not None
         # Fixed trailing slot so rows with/without icon buttons share one width.
         trailing_slot_width = 40
@@ -1592,11 +1656,12 @@ class DashboardView:
                         )
                     self.page.update()
                     return
+                self.statuses.pop(project.id, None)
                 if not switch.success:
                     # Still saved the picked branch; tell the user why checkout failed.
                     set_error(switch.message or switch.title)
                     self.page.update()
-                    self.refreshAll()
+                    self.check(project)
                     return
 
                 close()
@@ -1617,7 +1682,10 @@ class DashboardView:
                     )
                 else:
                     Dialogs.showSnack(self.page, "Project saved")
-                self.refreshAll()
+                if on_saved:
+                    on_saved()
+                else:
+                    self.check(project)
 
             save_button.disabled = True
             set_info("Saving project…")

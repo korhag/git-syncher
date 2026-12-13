@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
+from collections import Counter
+from datetime import datetime
 from enum import Enum
 from typing import Any, Optional
 
@@ -74,13 +76,42 @@ class FileChange:
     path: str
     kind: FileChangeKind = FileChangeKind.UNKNOWN
     staged: bool = False
+    modified_ns: int | None = None
+    old_path: str = ""
+    recreated: bool = False
+
+    @property
+    def label(self) -> str:
+        if self.kind in (FileChangeKind.ADDED, FileChangeKind.UNTRACKED):
+            return "New"
+        return self.kind.value.capitalize()
+
+    @property
+    def displayPath(self) -> str:
+        return f"{self.old_path} → {self.path}" if self.old_path else self.path
+
+    @property
+    def modifiedLabel(self) -> str:
+        if self.modified_ns is None:
+            return "—"
+        return ProjectStatus.formatTime(self.modified_ns // 1_000_000_000)
+
+    @staticmethod
+    def breakdown(changes: list[FileChange]) -> str:
+        counts = Counter(change.label.lower() for change in changes)
+        return " · ".join(
+            f"{counts[key]} {key}" + ("s" if key == "conflict" and counts[key] > 1 else "")
+            for key in
+            ("modified", "new", "deleted", "renamed", "conflict", "unknown")
+            if counts[key]
+        )
 
     # --------------------------------------------------------
     # Method: toDict
     # Purpose: Serialize to a plain dictionary.
     # --------------------------------------------------------
     def toDict(self) -> dict[str, Any]:
-        return {"path": self.path, "kind": self.kind.value, "staged": self.staged}
+        return {**asdict(self), "kind": self.kind.value}
 
     # --------------------------------------------------------
     # Method: fromDict
@@ -97,6 +128,9 @@ class FileChange:
             path=data.get("path", ""),
             kind=kind,
             staged=bool(data.get("staged", False)),
+            modified_ns=data.get("modified_ns"),
+            old_path=data.get("old_path", ""),
+            recreated=data.get("recreated", False),
         )
 
 
@@ -166,6 +200,72 @@ class ProjectStatus:
     suggested_action: SuggestedAction = SuggestedAction.UNKNOWN
     error_message: str = ""
     remote_url: str = ""
+
+    local_commit: str = ""
+    cloud_commit: str = ""
+    local_time: int | None = None
+    cloud_time: int | None = None
+    cloud_checked: float | None = None
+    unverified: bool = False
+    detached: bool = False
+
+    @staticmethod
+    def formatTime(stamp: float | None) -> str:
+        if stamp is None:
+            return "Unknown date"
+        try:
+            return datetime.fromtimestamp(stamp).strftime("%d %b %Y %H:%M")
+        except (ValueError, OverflowError, OSError):
+            return "Unknown date"
+
+    def commitRows(self) -> list[tuple[str, str, str]]:
+        local = "Detached HEAD" if self.detached else self.branch
+        branch = self.comparedGitBranch()
+        remote = f"origin/{branch}" if branch else ""
+        here = self.formatTime(self.local_time) if self.local_commit else "No commits"
+        if self.unverified and not self.is_repo:
+            here = "Not checked"
+        if self.cloud_commit:
+            there = self.formatTime(self.cloud_time)
+        elif self.unverified:
+            there = "Unavailable"
+        elif not self.remote_url:
+            there = "No remote"
+        elif self.remote_empty:
+            there = "No commits"
+        else:
+            there = "Branch missing"
+        return [
+            ("Local", local, here),
+            ("Cloud (cached)" if self.unverified and self.cloud_commit else "Cloud",
+             remote if self.remote_url and not self.remote_empty else "", there),
+        ]
+
+    def latestLocalChange(self) -> str:
+        newest = max(
+            (c.modified_ns for c in self.changes if c.modified_ns is not None),
+            default=None,
+        )
+        return self.formatTime(newest // 1_000_000_000) if newest is not None else "—"
+
+    def cardSummary(self) -> str:
+        if self.unverified or not self.is_repo:
+            return self.plainStatusLines()[0]
+        parts = []
+        if self.dirty:
+            parts.append(FileChange.breakdown(self.changes) or "Uncommitted changes")
+        if self.diverges_from_default:
+            parts.append("Differs from cloud default")
+        elif self.remote_empty:
+            parts.append("No cloud commits" if self.remote_url else "No remote")
+        elif self.upstream_missing:
+            parts.append("No matching branch")
+        else:
+            if self.ahead:
+                parts.append(f"{self.ahead} to push")
+            if self.behind:
+                parts.append(f"{self.behind} to pull")
+        return " · ".join(parts) or "In sync"
 
     # --------------------------------------------------------
     # Method: versionSummaryLines
@@ -321,9 +421,9 @@ class ProjectStatus:
         )
         keep_hint = self._changelogKeepHint(local_ver, git_ver)
         card_note = (
-            f"The card’s Git line shows {git} ({git_role}), not {local}."
+            f"The card’s Cloud line shows {git} ({git_role}), not {local}."
             if local != git
-            else f"The card’s Git line shows {git}."
+            else f"The card’s Cloud line shows {git}."
         )
 
         body = (
@@ -343,7 +443,7 @@ class ProjectStatus:
             f"After you Push {local}:\n"
             f"  GitHub {local}: same as this computer.\n"
             f"  GitHub {git}: still {git_ver}.\n"
-            f"  {card_note} It can still say Git: {git} · {git_ver}.\n"
+            f"  {card_note} The cloud branch still has {git_ver}.\n"
             f"\n"
             f"② Merge this computer {local} → Git {git} (then push)\n"
             f"Merges this computer’s {local} ({local_ver}) into Git {git} ({git_ver}), "
@@ -423,6 +523,8 @@ class ProjectStatus:
     # Output: list[str] - one or two short sentences for the UI.
     # --------------------------------------------------------
     def plainStatusLines(self) -> list[str]:
+        if self.unverified:
+            return [self.error_message or "Check incomplete"]
         if not self.path_exists:
             return ["Folder missing"]
         if not self.is_repo:

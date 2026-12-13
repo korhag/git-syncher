@@ -10,6 +10,7 @@ from app.core.git_service import BranchInfo, GitService, PullPreview
 from app.core.os_open import openFolderInExplorer, openRemoteInBrowser
 from app.core.store import VaultStore
 from app.models.project import (
+    FileChange,
     FileChangeKind,
     ProjectConfig,
     ProjectStatus,
@@ -17,9 +18,12 @@ from app.models.project import (
     VsGitPresence,
     formatPathList,
 )
+from app.ui.activity import activityRows
 from app.ui.busy import BusyOverlay
 from app.ui.dashboard import DashboardView, _ACTION_META
 from app.ui.dialogs import Dialogs
+from app.ui.commit_dialog import CommitDialog
+from app.ui.comparison import ComparisonDialog
 
 
 # ------------------------------------------------------------
@@ -125,7 +129,11 @@ class ProjectDetailView:
             tight=True,
         )
 
-        actions = ft.Row(
+        self.cancel_button = ft.OutlinedButton(
+            "Cancel check", visible=False,
+            on_click=lambda _: self.dashboard.cancel(self.project_id),
+        )
+        actions = self.actions = ft.Row(
             [
                 ft.FilledButton("Refresh", icon=ft.Icons.REFRESH, on_click=lambda _e: self.reloadAsync()),
                 ft.OutlinedButton("Commit", icon=ft.Icons.COMMIT, on_click=lambda _e: self.doCommit()),
@@ -136,6 +144,7 @@ class ProjectDetailView:
             spacing=8,
         )
 
+        self.settings = toolbar.controls[1]
         # Placeholder until async status arrives (main calls reloadAsync).
         self.header_status.controls = [
             ft.Text("Loading status…", size=13, color=ft.Colors.ON_SURFACE_VARIANT)
@@ -149,6 +158,7 @@ class ProjectDetailView:
             content=ft.Column(
                 [
                     toolbar,
+                    self.cancel_button,
                     self.header_status,
                     actions,
                     ft.Divider(),
@@ -159,60 +169,28 @@ class ProjectDetailView:
         )
 
     # --------------------------------------------------------
-    # Method: reload
-    # Purpose: Refresh this project's Git status and file list (sync).
-    # --------------------------------------------------------
-    def reload(self, silent: bool = False) -> None:
-        project = self.project
-        if project is None:
-            Dialogs.showSnack(self.page, "Project no longer exists.", error=True)
-            self.on_back()
-            return
-        self.status = self.git.getStatus(project, fetch=True)
-        self.branches = self.git.listBranches(project)
-        self.dashboard.statuses[project.id] = self.status
-        self._renderBody()
-        if not silent:
-            Dialogs.showSnack(self.page, "Status updated")
-        self.page.update()
-
-    # --------------------------------------------------------
-    # Method: reloadAsync
-    # Purpose: Same as reload, but off the UI thread with a spinner.
-    # --------------------------------------------------------
     def reloadAsync(self, silent: bool = False) -> None:
         project = self.project
         if project is None:
-            Dialogs.showSnack(self.page, "Project no longer exists.", error=True)
             self.on_back()
             return
+        if self.dashboard.checking(project):
+            return
 
-        def work() -> tuple[ProjectStatus, list[BranchInfo]]:
-            status = self.git.getStatus(project, fetch=True)
-            branches = self.git.listBranches(project)
-            return status, branches
+        def loading(value):
+            self.actions.disabled = self.settings.disabled = self.body.disabled = value
+            self.cancel_button.visible = value
 
-        def done(
-            result: Optional[tuple[ProjectStatus, list[BranchInfo]]],
-            error: Optional[BaseException],
-        ) -> None:
-            if error is not None:
-                Dialogs.showSnack(self.page, str(error), error=True)
-                return
-            if self.project is None:
-                self.on_back()
-                return
-            assert result is not None
-            status, branches = result
+        def done(status, branches):
+            loading(False)
             self.status = status
             self.branches = branches
-            self.dashboard.statuses[project.id] = status
             self._renderBody()
-            if not silent:
+            if not silent and not status.unverified:
                 Dialogs.showSnack(self.page, "Status updated")
-            self.page.update()
 
-        self.busy.runOrSnack("Refreshing…", work, on_done=done)
+        loading(True)
+        self.dashboard.check(project, detail_done=done)
 
     # --------------------------------------------------------
     # Method: _renderBody
@@ -232,6 +210,21 @@ class ProjectDetailView:
             ft.Text(line, size=13, color=ft.Colors.ON_SURFACE_VARIANT)
             for line in status.plainStatusLines()
         ]
+
+        if status.is_repo or status.cloud_commit:
+            self.body.controls.extend(activityRows(status, compact=False))
+            if status.cloud_checked:
+                self.body.controls.append(ft.Text(
+                    "Cloud last checked " + status.formatTime(status.cloud_checked),
+                    size=12, color=ft.Colors.ON_SURFACE_VARIANT,
+                ))
+        if status.unverified:
+            for change in status.changes:
+                self.body.controls.append(self._fileRow(change.path, change.kind))
+            self.body.controls.append(ft.FilledButton("Retry", on_click=lambda _: self.reloadAsync()))
+            if status.dirty:
+                self.body.controls.append(ft.Text(f"{len(status.changes)} uncommitted files"))
+            return
 
         suggestion_row = ft.Container(
             padding=12,
@@ -305,6 +298,12 @@ class ProjectDetailView:
                 )
             )
             self._appendVsGitGroups(status)
+            shown = {item.path for item in status.vs_git_files}
+            extra = [c for c in status.changes if c.path not in shown]
+            if extra:
+                self.body.controls.append(ft.Text("Other local changes", size=14))
+                for change in extra:
+                    self.body.controls.append(self._fileRow(change.path, change.kind))
         elif not status.changes:
             self.body.controls.append(
                 ft.Text("Working tree clean.", color=ft.Colors.ON_SURFACE_VARIANT)
@@ -609,23 +608,18 @@ class ProjectDetailView:
         presence: Optional[VsGitPresence] = None,
     ) -> ft.Control:
         is_conflict = kind == FileChangeKind.CONFLICT
-        show_actions = kind != FileChangeKind.UNKNOWN
+        show_actions = kind != FileChangeKind.UNKNOWN and not (self.status and self.status.unverified)
         subtitle = self._fileSubtitle(kind, presence)
-        buttons: list[ft.Control] = []
+        buttons = [ft.TextButton(
+            "Compare", icon=ft.Icons.COMPARE,
+            on_click=lambda _e, p=file_path: self._compareFile(p),
+        )]
         if show_actions:
-            buttons = [
-                ft.TextButton(
-                    "Compare",
-                    icon=ft.Icons.COMPARE,
-                    on_click=lambda _e, p=file_path: self._compareFile(p),
-                ),
-                ft.TextButton(
-                    "Discard",
-                    icon=ft.Icons.UNDO,
-                    style=ft.ButtonStyle(color=ft.Colors.RED_400),
-                    on_click=lambda _e, p=file_path: self._discardFile(p),
-                ),
-            ]
+            buttons.append(ft.TextButton(
+                "Discard", icon=ft.Icons.UNDO,
+                style=ft.ButtonStyle(color=ft.Colors.RED_400),
+                on_click=lambda _e, p=file_path: self._discardFile(p),
+            ))
             if is_conflict:
                 buttons.extend(
                     [
@@ -883,23 +877,12 @@ class ProjectDetailView:
     # --------------------------------------------------------
     # Git actions
     # --------------------------------------------------------
-    def doCommit(self) -> None:
+    def doCommit(self, message: str = "", new_branch: str = "") -> None:
         project = self.project
-        if not project:
-            return
-        last_tag = self.status.last_tag if self.status else ""
-        if not last_tag:
-            last_tag = self.git.latestTag(project.path)
-        suggested = ChangelogParser.suggestCommitMessage(project.path, last_tag=last_tag) or ""
-        Dialogs.showCommit(
-            self.page,
-            suggested,
-            on_commit=self._commitWithMessage,
-            validate_branch=lambda name: self.git.validateNewBranchName(
-                project.path,
-                name,
-            ),
-        )
+        if project:
+            CommitDialog(
+                self.page, self.git, project, self._commitWithMessage, message, new_branch
+            ).show()
 
     # --------------------------------------------------------
     # Method: _commitWithMessage
@@ -927,7 +910,7 @@ class ProjectDetailView:
             assert outcome is not None
             self._handleOutcome(
                 outcome,
-                retry=lambda: self._commitWithMessage(message, branch),
+                retry=lambda: self.doCommit(message, branch),
             )
             if outcome.success:
                 if branch:
@@ -1567,16 +1550,12 @@ class ProjectDetailView:
         if not project:
             return
 
-        def work() -> str:
-            return self.git.getDiff(project.path, file_path)
-
-        def done(diff_text: Optional[str], error: Optional[BaseException]) -> None:
-            if error is not None:
-                Dialogs.showSnack(self.page, str(error), error=True)
-                return
-            Dialogs.showDiff(self.page, file_path, diff_text or "")
-
-        self.busy.runOrSnack("Loading diff…", work, on_done=done)
+        if self.status:
+            change = next((c for c in self.status.changes if c.path == file_path),
+                          FileChange(file_path))
+            ComparisonDialog(
+                self.page, self.git, project.path, change, status=self.status
+            ).show()
 
     def _discardFile(self, file_path: str) -> None:
         project = self.project
@@ -1719,10 +1698,13 @@ class ProjectDetailView:
             )
 
     def _editSettings(self) -> None:
+        if self.dashboard.pending:
+            Dialogs.showSnack(self.page, "Finish or cancel the dashboard check first.")
+            return
         project = self.project
         if not project:
             return
-        self.dashboard.openAddProjectDialog(existing=project)
+        self.dashboard.openAddProjectDialog(existing=project, on_saved=self.reloadAsync)
 
     def _removeProject(self) -> None:
         project = self.project

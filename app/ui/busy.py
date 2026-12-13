@@ -101,9 +101,12 @@ class BusyOverlay:
                 error = exc
             finally:
                 self.hide()
-            if on_done is not None:
-                on_done(result, error)
-            self._flushIdle()
+            try:
+                if on_done is not None:
+                    on_done(result, error)
+            finally:
+                if not self._busy:
+                    self._flushIdle()
 
         self.page.run_task(_task)
         return True
