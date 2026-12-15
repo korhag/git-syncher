@@ -43,6 +43,34 @@ def folderKey(project: ProjectConfig) -> str:
     return os.path.normcase(os.path.abspath(project.path))
 
 
+def _hasPendingWork(status: ProjectStatus) -> bool:
+    # A failed fetch can still leave a confirmed list of local edits.
+    return status.dirty or bool(status.changes) or status.suggested_action in (
+        SuggestedAction.COMMIT, SuggestedAction.PULL, SuggestedAction.PUSH,
+        SuggestedAction.MERGE, SuggestedAction.RESOLVE,
+    )
+
+
+def _cardSortKey(status: ProjectStatus | None) -> tuple[int, bool, int]:
+    if status is None:
+        return 1, True, 0
+    if _hasPendingWork(status):
+        group = 0
+    elif status.suggested_action == SuggestedAction.SYNCED and not status.unverified:
+        group = 2
+    else:
+        group = 1
+
+    # Git dates are in seconds. Compare them with file times at full precision.
+    newest = status.latestLocalChangeNs()
+    for stamp in (status.local_time, status.cloud_time):
+        if stamp is not None:
+            ns = stamp * 1_000_000_000
+            if newest is None or ns > newest:
+                newest = ns
+    return group, newest is None, -(newest or 0)
+
+
 # ------------------------------------------------------------
 # Function: cardBorderColor
 # Purpose: Accent color for a project that is not synced with Git.
@@ -81,6 +109,8 @@ class DashboardView:
         self.on_open_project = on_open_project
         self.on_lock = on_lock
         self.statuses: dict[str, ProjectStatus] = {}
+        self._card_order: list[str] = []
+        self._scroll_on_finish = False
         self.pending: dict[str, asyncio.Task] = {}
         self._slots = asyncio.Semaphore(6)
         self._folders: dict[str, asyncio.Lock] = {}
@@ -107,7 +137,7 @@ class DashboardView:
         self.refresh_button = ft.FilledButton(
             "Refresh",
             icon=ft.Icons.REFRESH,
-            on_click=lambda _e: self.refreshAll(),
+            on_click=lambda _e: self.refreshAll(manual=True),
         )
 
     # --------------------------------------------------------
@@ -299,9 +329,10 @@ class DashboardView:
         self.page.on_resize = None
         self.statuses.clear()
 
-    def refreshAll(self, on_finished=None) -> bool:
+    def refreshAll(self, on_finished=None, *, manual: bool = False) -> bool:
         if self._disposed or self.busy.busy or not self.store.projects:
             return False
+        self._scroll_on_finish = manual
         if on_finished:
             self._closing = on_finished
             self.busy.show("Checking before closing…")
@@ -363,6 +394,10 @@ class DashboardView:
                         detail_done(status, branches)
                 self._renderProgress()
                 self.page.update()
+                if not self.pending and self._scroll_on_finish:
+                    self._scroll_on_finish = False
+                    if any(_hasPendingWork(s) for s in self.statuses.values()):
+                        self.page.run_task(self.card_grid.scroll_to, offset=0)
             finally:
                 if not self.pending and self._closing:
                     callback, self._closing = self._closing, None
@@ -414,15 +449,29 @@ class DashboardView:
     def _rebuildCards(self) -> None:
         self.card_grid.controls.clear()
         if not self.store.projects:
+            self._card_order.clear()
             self.empty_state.visible = True
             self.card_grid.visible = False
             return
 
         self.empty_state.visible = False
         self.card_grid.visible = True
-        for project in self.store.projects:
+        # Keep the displayed order through partial results and for ties. New
+        # projects join at the end until the last outstanding check finishes.
+        remaining = {p.id: p for p in self.store.projects}
+        projects = [remaining.pop(pid) for pid in self._card_order if pid in remaining]
+        projects.extend(remaining.values())
+        if not self.pending:
+            projects.sort(key=lambda p: _cardSortKey(self.statuses.get(p.id)))
+        self._card_order = [p.id for p in projects]
+        for project in projects:
             status = self.statuses.get(project.id)
             self.card_grid.controls.append(self._buildCard(project, status))
+
+    def _openProject(self, pid: str) -> None:
+        # A manual scan may finish while the grid is off screen.
+        self._scroll_on_finish = False
+        self.on_open_project(pid)
 
     # --------------------------------------------------------
     # Method: _buildCard
@@ -447,7 +496,7 @@ class DashboardView:
 
         def open_detail(_e: ft.ControlEvent, pid: str = project.id) -> None:
             if not self.checking(project):
-                self.on_open_project(pid)
+                self._openProject(pid)
 
         def quick_action(_e: ft.ControlEvent, pid: str = project.id) -> None:
             if self.checking(project):
@@ -457,7 +506,7 @@ class DashboardView:
             elif action == SuggestedAction.MERGE:
                 self.openMergeDialog(pid)
             else:
-                self.on_open_project(pid)
+                self._openProject(pid)
 
         def open_folder(_e: ft.ControlEvent, folder: str = project.path) -> None:
             if not openFolderInExplorer(folder):
@@ -864,7 +913,7 @@ class DashboardView:
 
     def _onMergeFailureChoice(self, project: ProjectConfig, action_id: ActionId) -> None:
         if action_id == ActionId.VIEW_DIFFS:
-            self.on_open_project(project.id)
+            self._openProject(project.id)
             return
         if action_id == ActionId.CANCEL:
             return

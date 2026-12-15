@@ -241,11 +241,14 @@ class ProjectStatus:
              remote if self.remote_url and not self.remote_empty else "", there),
         ]
 
-    def latestLocalChange(self) -> str:
-        newest = max(
+    def latestLocalChangeNs(self) -> int | None:
+        return max(
             (c.modified_ns for c in self.changes if c.modified_ns is not None),
             default=None,
         )
+
+    def latestLocalChange(self) -> str:
+        newest = self.latestLocalChangeNs()
         return self.formatTime(newest // 1_000_000_000) if newest is not None else "—"
 
     def cardSummary(self) -> str:

@@ -6,7 +6,7 @@ import pytest
 
 from app.core import refresh
 from app.core.git_service import GitService, GitResult
-from app.models.project import ProjectConfig, ProjectStatus, SuggestedAction
+from app.models.project import FileChange, ProjectConfig, ProjectStatus, SuggestedAction
 from app.ui.dashboard import DashboardView
 
 
@@ -25,6 +25,85 @@ async def wait_for_checks(dash):
     await asyncio.sleep(0)
 
 
+def card_names(dash):
+    return [card.content.controls[0].controls[0].value for card in dash.card_grid.controls]
+
+
+def test_card_order_by_work_then_activity():
+    dash = dashboard(12)
+    action = SuggestedAction
+    dash.statuses = {
+        "0": ProjectStatus("0", suggested_action=action.SYNCED, local_time=80, cloud_checked=999),
+        "1": ProjectStatus("1", suggested_action=action.MERGE, local_time=10, cloud_time=20),
+        "2": ProjectStatus("2", suggested_action=action.NOT_A_REPO),
+        "3": ProjectStatus("3", suggested_action=action.PUSH, local_time=30),
+        "4": ProjectStatus("4", suggested_action=action.MISSING_PATH),
+        "5": ProjectStatus("5", suggested_action=action.COMMIT, dirty=True, local_time=2,
+                           changes=[FileChange("old"), FileChange("new", modified_ns=30_000_000_001)]),
+        "6": ProjectStatus("6", suggested_action=action.PULL, cloud_time=40),
+        "7": ProjectStatus("7", suggested_action=action.RESOLVE),
+        "8": ProjectStatus("8", suggested_action=action.SYNCED, cloud_time=90),
+        "9": refresh.incomplete("9", "Offline", current=ProjectStatus("9", local_time=100)),
+        "10": refresh.incomplete("10", "Offline", current=ProjectStatus(
+            "10", is_repo=True, dirty=True, changes=[FileChange("deleted")], local_time=15)),
+        # Repo 11 has not been checked yet.
+    }
+    dash.build()
+    expected = [6, 5, 3, 1, 10, 7, 9, 2, 4, 11, 8, 0]
+    assert card_names(dash) == [f"Repo {i}" for i in expected]
+    assert [p.id for p in dash.store.projects] == [str(i) for i in range(12)]
+    dash.card_grid.controls[0].on_click(None)
+    dash.on_open_project.assert_called_once_with("6")
+    dash.store.save.assert_not_called()
+
+
+def test_manual_refresh_sorts_and_scrolls_once_after_last_result(monkeypatch):
+    async def scenario():
+        dash = dashboard(3)
+        slow = asyncio.Event()
+        actions = [SuggestedAction.SYNCED, SuggestedAction.PULL, SuggestedAction.SYNCED]
+
+        async def check(git, project, detail):
+            i = int(project.id)
+            if i == 0:
+                await slow.wait()
+            return ProjectStatus(project.id, is_repo=True, suggested_action=actions[i],
+                                 local_time=i), []
+
+        monkeypatch.setattr(refresh, "runCheck", check)
+        slow.set()
+        dash.refreshAll()  # Startup.
+        await wait_for_checks(dash)
+        assert card_names(dash) == ["Repo 1", "Repo 2", "Repo 0"]
+        dash.page.run_task.assert_not_called()
+
+        slow.clear()
+        actions[2] = SuggestedAction.COMMIT
+        dash.refresh_button.on_click(None)
+        await dash.pending["2"]
+        await asyncio.sleep(0)
+        assert dash.statuses["2"].suggested_action == SuggestedAction.COMMIT
+        assert card_names(dash) == ["Repo 1", "Repo 2", "Repo 0"]
+        dash.page.run_task.assert_not_called()
+        slow.set()
+        await wait_for_checks(dash)
+        assert card_names(dash) == ["Repo 2", "Repo 1", "Repo 0"]
+        dash.page.run_task.assert_called_once_with(dash.card_grid.scroll_to, offset=0)
+        dash.page.run_task.reset_mock()
+
+        actions[2] = SuggestedAction.SYNCED
+        dash.check(dash.store.projects[2])
+        await wait_for_checks(dash)
+        assert card_names(dash) == ["Repo 1", "Repo 2", "Repo 0"]
+        actions[1] = SuggestedAction.SYNCED
+        dash.refresh_button.on_click(None)
+        await wait_for_checks(dash)
+        assert card_names(dash) == ["Repo 2", "Repo 1", "Repo 0"]
+        dash.page.run_task.assert_not_called()
+
+    asyncio.run(scenario())
+
+
 def test_live_cards_cancel_retry(monkeypatch):
     async def scenario():
         dash = dashboard()
@@ -33,7 +112,8 @@ def test_live_cards_cancel_retry(monkeypatch):
         async def check(git, project, detail):
             if project.id == "0":
                 await slow.wait()
-            return ProjectStatus(project.id, is_repo=True), []
+            action = SuggestedAction.PULL if project.id == "6" else SuggestedAction.SYNCED
+            return ProjectStatus(project.id, is_repo=True, suggested_action=action), []
 
         monkeypatch.setattr(refresh, "runCheck", check)
         dash.refreshAll()
@@ -44,6 +124,7 @@ def test_live_cards_cancel_retry(monkeypatch):
         dash.cancel()
         await wait_for_checks(dash)
         assert dash.statuses["0"].unverified
+        assert card_names(dash)[:2] == ["Repo 6", "Repo 0"]
         assert dash.refresh_button.visible
         slow.set()
         dash.check(dash.store.projects[0])

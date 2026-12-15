@@ -5,6 +5,12 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.27.0] - 2026-12-15
+
+### Added
+
+- Project cards now show pending work first and synced projects last, with the newest activity first in each group. Refresh brings you back to the top when there’s work to do.
+
 ## [1.26.0] - 2026-12-13
 
 ### Added

@@ -68,7 +68,12 @@ The restart icon on the dashboard (**Update from Git and restart**) downloads th
 
 ### Checking projects
 
-Cards update as each check finishes. **Cancel** stops pending checks and keeps the results
+Cards update as each check finishes and move only after all checks finish. Projects
+with pending changes come first, followed by projects that need checking or setup,
+then synced projects. Each group shows the newest file edit or commit first.
+**Refresh** returns you to the top if any project needs syncing.
+
+**Cancel** stops pending checks and keeps the results
 already received. **Retry** checks just the affected project. Checks run for up to 45
 seconds per project and 90 seconds for the dashboard. Closing allows up to 10 seconds
 for checks after any active Git operation finishes. If a project is unsynced or could
