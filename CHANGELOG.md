@@ -5,6 +5,12 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.28.0] - 2026-12-19
+
+### Added
+
+- The dashboard now checks repository status every 5 minutes by default. Open **Settings** to choose 1–120 minutes for all vaults, or set 0 to skip automatic checks and the scan on unlock. The check before closing stays on.
+
 ## [1.27.0] - 2026-12-15
 
 ### Added

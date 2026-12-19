@@ -2,4 +2,4 @@
 # Package: app
 # Purpose: Git Syncher desktop application root package.
 # ------------------------------------------------------------
-__version__ = "1.27.0"
+__version__ = "1.28.0"

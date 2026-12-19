@@ -15,6 +15,7 @@ from app.core.instance_lock import (
     releaseAppLock,
     showAlreadyRunningAndExit,
 )
+from app.core.settings import AppSettings, SettingsStore
 from app.core.shortcuts import APP_NAME, APP_USER_MODEL_ID, ensureWindowsShortcut, projectRoot
 from app.core.store import VaultStore
 from app.core.vault_registry import VaultRegistry
@@ -25,6 +26,7 @@ from app.ui.dashboard import DashboardView
 from app.ui.dialogs import Dialogs
 from app.ui.layout import fitWindowToScreen
 from app.ui.project_detail import ProjectDetailView
+from app.ui.settings import SettingsView
 from app.ui.unlock import UnlockView
 
 _logger = logging.getLogger(__name__)
@@ -32,8 +34,7 @@ _logger = logging.getLogger(__name__)
 
 # ------------------------------------------------------------
 # Class: GitSyncherApp
-# Purpose: Top-level window routing between unlock, dashboard,
-#          and project detail screens.
+# Purpose: Top-level window routing for the vault and app settings.
 # ------------------------------------------------------------
 class GitSyncherApp:
     # --------------------------------------------------------
@@ -43,6 +44,8 @@ class GitSyncherApp:
     def __init__(self, page: ft.Page) -> None:
         self.page = page
         self.registry = VaultRegistry()
+        self.settings_store = SettingsStore(self.registry.data_dir)
+        self.settings = self.settings_store.load()
         self.store = VaultStore()
         last = self.registry.last()
         if last is not None:
@@ -85,6 +88,8 @@ class GitSyncherApp:
     # Purpose: Release the single-instance lock on exit.
     # --------------------------------------------------------
     def _onWindowClose(self, _e: ft.ControlEvent) -> None:
+        if self.dashboard:
+            self.dashboard.dispose()
         releaseAppLock()
 
     # --------------------------------------------------------
@@ -108,6 +113,8 @@ class GitSyncherApp:
     # --------------------------------------------------------
     def _beginCloseCheck(self) -> None:
         self._close_check_in_progress = True
+        if self.dashboard:
+            self.dashboard.pauseAutoRefresh()
         self.busy.whenIdle(self._scanThenConfirmClose)
 
     # --------------------------------------------------------
@@ -151,6 +158,8 @@ class GitSyncherApp:
 
         def stay() -> None:
             self._close_prompt_open = False
+            if self.dashboard:
+                self.dashboard.scheduleAutoRefresh()
             Dialogs.showSnack(
                 self.page,
                 "Close cancelled — you can keep syncing.",
@@ -202,6 +211,8 @@ class GitSyncherApp:
     # Purpose: Remove view content before switching screens.
     # --------------------------------------------------------
     def clear(self) -> None:
+        if self.dashboard:
+            self.dashboard.leave()
         self.root_content.content = None
         # Close any open dialogs when switching screens.
         while self.page.pop_dialog() is not None:
@@ -233,23 +244,39 @@ class GitSyncherApp:
     # --------------------------------------------------------
     def showDashboard(self) -> None:
         self.clear()
-        if self.dashboard is not None:
-            self.root_content.content = self.dashboard.build()
-            self.page.update()
-            return
-        self.dashboard = DashboardView(
-            page=self.page,
-            store=self.store,
-            git=self.git,
-            busy=self.busy,
-            on_open_project=self.showProjectDetail,
-            on_lock=self.lockVault,
-        )
+        just_unlocked = self.dashboard is None
+        if self.dashboard is None:
+            self.dashboard = DashboardView(
+                page=self.page,
+                store=self.store,
+                git=self.git,
+                busy=self.busy,
+                on_open_project=self.showProjectDetail,
+                on_lock=self.lockVault,
+                on_open_settings=self.showSettings,
+            )
         self.root_content.content = self.dashboard.build()
         self.page.update()
-        # Auto-refresh once after unlock so cards are not empty.
-        if self.store.projects:
+        minutes = self.settings.refresh_interval_minutes
+        if just_unlocked and minutes and self.store.projects:
             self.dashboard.refreshAll()
+        self.dashboard.scheduleAutoRefresh(minutes)
+
+    def showSettings(self) -> None:
+        self.clear()
+        view = SettingsView(
+            page=self.page,
+            settings=self.settings,
+            on_save=self._saveSettings,
+            on_back=self.showDashboard,
+        )
+        self.root_content.content = view.build()
+        self.page.update()
+
+    def _saveSettings(self, settings: AppSettings) -> None:
+        self.settings_store.save(settings)
+        self.settings = settings
+        self.showDashboard()
 
     # --------------------------------------------------------
     # Method: showProjectDetail

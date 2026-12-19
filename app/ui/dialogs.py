@@ -14,6 +14,15 @@ from app.ui.layout import dialogHeight, dialogWidth
 #          commit message, diffs, and toasts (Flet 0.86+).
 # ------------------------------------------------------------
 class Dialogs:
+    @staticmethod
+    def hasOpenModal(page: ft.Page) -> bool:
+        # Flet 0.86 keeps both alerts and snack bars in this stack. A dismissed
+        # alert stays mounted until its closing animation ends.
+        return any(
+            isinstance(dialog, ft.AlertDialog) and dialog.modal and dialog.open
+            for dialog in page._dialogs.controls
+        )
+
     # --------------------------------------------------------
     # Method: showChoice
     # Purpose: Present ActionOutcome choices; call on_choice(id).

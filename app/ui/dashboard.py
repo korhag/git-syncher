@@ -101,6 +101,7 @@ class DashboardView:
         busy: BusyOverlay,
         on_open_project: Callable[[str], None],
         on_lock: Callable[[], None],
+        on_open_settings: Callable[[], None] | None = None,
     ) -> None:
         self.page = page
         self.store = store
@@ -108,6 +109,7 @@ class DashboardView:
         self.busy = busy
         self.on_open_project = on_open_project
         self.on_lock = on_lock
+        self.on_open_settings = on_open_settings
         self.statuses: dict[str, ProjectStatus] = {}
         self._card_order: list[str] = []
         self._scroll_on_finish = False
@@ -118,8 +120,10 @@ class DashboardView:
         self._deadline = 0.0
         self._closing = None
         self._close_timer = None
+        self._refresh_minutes = 0
+        self._auto_timer: asyncio.TimerHandle | None = None
         self._disposed = False
-        self._settings: list[ft.Control] = []
+        self._config_controls: list[ft.Control] = []
         self._pending_folders: set[str] = set()
         self.empty_state = self._buildEmptyState()
         self.card_grid = ft.GridView(
@@ -145,12 +149,19 @@ class DashboardView:
     # Purpose: Construct the dashboard layout.
     # --------------------------------------------------------
     def build(self) -> ft.Control:
+        open_settings = self.on_open_settings
         header = ft.Column(
             [
                 ft.Row(
                     [
                         ft.Icon(ft.Icons.SYNC, color=ft.Colors.PRIMARY),
-                        ft.Text("Git Syncher", size=22, weight=ft.FontWeight.BOLD),
+                        ft.Text("Git Syncher", size=22, weight=ft.FontWeight.BOLD, expand=True),
+                        ft.IconButton(
+                            icon=ft.Icons.SETTINGS,
+                            tooltip="Settings",
+                            visible=open_settings is not None,
+                            on_click=lambda _: open_settings() if open_settings else None,
+                        ),
                     ],
                     spacing=8,
                 ),
@@ -190,7 +201,7 @@ class DashboardView:
         )
 
         # Accounts, Add and Restart can change a running check's configuration.
-        self._settings = header.controls[1].controls[3:6]
+        self._config_controls = header.controls[1].controls[3:6]
         self.page.on_resize = self._resize
         self._resize()
         self._renderProgress()
@@ -277,12 +288,14 @@ class DashboardView:
     # Purpose: Relaunch via the venv interpreter, or explain why not.
     # --------------------------------------------------------
     def _restartOrWarn(self) -> None:
-        if not restartApp(self.page):
-            Dialogs.showSnack(
-                self.page,
-                "Could not find the app's Python. Run the installer again.",
-                error=True,
-            )
+        if restartApp(self.page):
+            self.leave()
+            return
+        Dialogs.showSnack(
+            self.page,
+            "Could not find the app's Python. Run the installer again.",
+            error=True,
+        )
 
     # --------------------------------------------------------
     def _resize(self, _event=None):
@@ -301,7 +314,7 @@ class DashboardView:
         running = bool(self.pending)
         self.refresh_button.visible = not running
         self.cancel_button.visible = running
-        for control in self._settings:
+        for control in self._config_controls:
             control.disabled = running
         total = len(self._batch)
         if running:
@@ -323,10 +336,40 @@ class DashboardView:
             if (pid is None or key == pid) and not task.cancelling():
                 task.cancel()
 
+    def pauseAutoRefresh(self) -> None:
+        if self._auto_timer is not None:
+            self._auto_timer.cancel()
+            self._auto_timer = None
+
+    def scheduleAutoRefresh(self, minutes: int | None = None) -> None:
+        """Wait a full interval after returning to the dashboard or finishing a batch."""
+        self.pauseAutoRefresh()
+        if minutes is not None:
+            self._refresh_minutes = minutes
+        if self._disposed or not self._refresh_minutes or self.pending or not self.store.projects:
+            return
+        self._auto_timer = asyncio.get_running_loop().call_later(
+            self._refresh_minutes * 60, self._autoRefresh
+        )
+
+    def _autoRefresh(self) -> None:
+        self._auto_timer = None
+        if self._disposed or not self._refresh_minutes or self.pending:
+            return
+        # A modal can be editing the very configuration the worker would read.
+        if Dialogs.hasOpenModal(self.page) or not self.refreshAll():
+            self.scheduleAutoRefresh()
+
+    def leave(self) -> None:
+        """Keep completed results but stop dashboard-only activity while off screen."""
+        self.scheduleAutoRefresh(0)
+        self._scroll_on_finish = False
+        self.page.on_resize = None
+
     def dispose(self) -> None:
         self._disposed = True
+        self.leave()
         self.cancel()
-        self.page.on_resize = None
         self.statuses.clear()
 
     def refreshAll(self, on_finished=None, *, manual: bool = False) -> bool:
@@ -353,6 +396,7 @@ class DashboardView:
         if self._disposed or pid in self.pending:
             return
         if not self.pending:
+            self.pauseAutoRefresh()
             self._batch.clear()
             self._deadline = asyncio.get_running_loop().time() + refresh.SCAN_SECONDS
         self._batch.add(pid)
@@ -404,6 +448,8 @@ class DashboardView:
                     self._close_timer.cancel()
                     self.busy.hide()
                     callback(self.statuses, None)
+                elif not self.pending:
+                    self.scheduleAutoRefresh()
 
         task = asyncio.create_task(work())
         self.pending[pid] = task

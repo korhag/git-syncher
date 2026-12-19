@@ -2,7 +2,7 @@
 
 A cross-platform desktop app to track many local Git projects from one place:
 add folders, store per-project credentials in an encrypted vault, refresh all
-statuses with one button, and resolve push/pull problems with guided choices
+statuses automatically or on demand, and resolve push/pull problems with guided choices
 instead of raw Git error messages.
 
 ## Requirements
@@ -67,6 +67,20 @@ The restart icon on the dashboard (**Update from Git and restart**) downloads th
 4. Open a project for commit, pull, push, per-file compare, or discard.
 
 ### Checking projects
+
+By default, Git Syncher checks local files and remotes when you unlock a vault
+and every **5 minutes** while the dashboard is open, even when minimized.
+Open the **Settings** gear on the dashboard, enter a whole number from **1 to
+120** minutes, and click **Save**. The interval applies to all vaults on this
+installation and persists across restarts.
+
+Set **0** to skip both the unlock scan and periodic checks. You can still use
+**Refresh** or open a project to check it. Git Syncher still checks for
+unsynced work before closing.
+
+The countdown starts over when a check finishes or you return to the dashboard.
+Git Syncher skips scheduled checks during other Git operations and open dialogs.
+Automatic checks fetch status without pulling or pushing changes.
 
 Cards update as each check finishes and move only after all checks finish. Projects
 with pending changes come first, followed by projects that need checking or setup,
