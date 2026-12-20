@@ -7,8 +7,23 @@ from app import main as entry
 from app.core.shortcuts import APP_USER_MODEL_ID, ShortcutResult
 
 
+def testMacStartupUsesSharedAssets(tmp_path: Path) -> None:
+    target = MagicMock()
+    with (
+        patch.object(entry.sys, "platform", "darwin"),
+        patch.object(entry, "projectRoot", return_value=tmp_path),
+        patch.object(entry, "ensureWindowsShortcut") as repair,
+        patch.object(entry.ft, "run") as run,
+    ):
+        entry.runApp(target)
+    run.assert_called_once_with(target, assets_dir=str(tmp_path / "assets"))
+    repair.assert_not_called()
+
+
 def testWindowsStartupBrandsWindowBeforeShowing(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("FLET_APP_USER_MODEL_ID", raising=False)
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets/icon.ico").touch()
     page = MagicMock()
     page.window.visible = False
     activation = MagicMock()
@@ -40,6 +55,7 @@ def testWindowsStartupRevealsFletError(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("FLET_APP_USER_MODEL_ID", raising=False)
     page = MagicMock()
     page.window.visible = False
+    page.window.icon = None
 
     def initialize(_page):
         raise RuntimeError("startup failed")
@@ -54,6 +70,7 @@ def testWindowsStartupRevealsFletError(tmp_path: Path, monkeypatch) -> None:
         entry.runApp(initialize)
 
     assert page.window.visible is True
+    assert page.window.icon is None
 
 
 def testWindowsSecondLaunchSignalsExistingInstance() -> None:

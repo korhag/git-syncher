@@ -335,11 +335,16 @@ def runApp(target, activation: WindowsActivation | None = None) -> None:
             "Python 3.11+ is required. Recreate the virtual environment:\n"
             "  rm -rf .venv && ./install.sh"
         )
+    root = projectRoot()
+    if sys.platform.startswith("linux"):
+        from app.core.linux_desktop import runLinux
+
+        runLinux(target, root)
+        return
     if sys.platform != "win32":
-        ft.run(target)
+        ft.run(target, assets_dir=str(root / "assets"))
         return
 
-    root = projectRoot()
     os.environ["FLET_APP_USER_MODEL_ID"] = APP_USER_MODEL_ID
     shortcut = ensureWindowsShortcut(root)
     if not shortcut.ok:
@@ -348,7 +353,9 @@ def runApp(target, activation: WindowsActivation | None = None) -> None:
     def showApp(page: ft.Page) -> None:
         # Flet processes the title, content, and ICO before showing the
         # native window. The application ID is already set by its runner.
-        page.window.icon = str(root / "assets" / "icon.ico")
+        icon = root / "assets" / "icon.ico"
+        if icon.is_file():
+            page.window.icon = str(icon)
         try:
             target(page)
         finally:

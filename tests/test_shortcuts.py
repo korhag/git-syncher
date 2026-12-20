@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import struct
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -8,6 +9,22 @@ from unittest.mock import patch
 import pytest
 
 from app.core import shortcuts, windows_shortcut
+
+
+def testDesktopIconAssets() -> None:
+    assets = shortcuts.projectRoot() / "assets"
+    png = (assets / "icon.png").read_bytes()
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert struct.unpack_from(">II", png, 16) == (512, 512)
+    ico = (assets / "icon.ico").read_bytes()
+    reserved, kind, count = struct.unpack_from("<HHH", ico)
+    assert (reserved, kind) == (0, 1)
+    sizes = set()
+    for i in range(count):
+        width, height, length, offset = struct.unpack_from("<BB6xII", ico, 6 + i * 16)
+        assert width == height and length and offset + length <= len(ico)
+        sizes.add(width or 256)
+    assert {16, 20, 24, 32, 40, 48, 64, 96, 128, 256} <= sizes
 
 
 # ------------------------------------------------------------
@@ -104,7 +121,8 @@ class TestInstallShortcuts:
     # Method: testLinuxDesktopFile
     # Purpose: The .desktop file launches the venv and uses the icon.
     # --------------------------------------------------------
-    def testLinuxDesktopFile(self, tmp_path: Path) -> None:
+    def testLinuxDesktopFile(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         root = tmp_path / "my app"
         python = _touch(root / ".venv" / "bin" / "python")
         icon = root / "assets" / "icon.png"
@@ -124,7 +142,10 @@ class TestInstallShortcuts:
         text = desktop.read_text(encoding="utf-8")
         assert f"Exec={shortcuts._desktopQuote(str(python))} -m app.main" in text
         assert f"Path={root}" in text
-        assert f"Icon={icon}" in text
+        assert "Icon=git-syncher\n" in text
+        assert "StartupWMClass=Git-syncher\n" in text
+        installed = home / ".local/share/icons/hicolor/512x512/apps/git-syncher.png"
+        assert installed.read_bytes() == icon.read_bytes()
         assert "Terminal=false" in text
         assert "Categories=Development;" in text
         assert text.endswith("\n")
@@ -134,9 +155,11 @@ class TestInstallShortcuts:
     # Method: testLinuxUpdatesDesktopDatabase
     # Purpose: Refresh the menu cache when the tool exists.
     # --------------------------------------------------------
-    def testLinuxUpdatesDesktopDatabase(self, tmp_path: Path) -> None:
+    def testLinuxUpdatesDesktopDatabase(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         root = tmp_path / "repo"
         _touch(root / ".venv" / "bin" / "python")
+        _touch(root / "assets" / "icon.png")
         home = tmp_path / "home"
         calls: list[list[str]] = []
 
@@ -154,6 +177,32 @@ class TestInstallShortcuts:
         assert result.ok is True
         assert calls[0][0] == "/usr/bin/update-desktop-database"
         assert calls[0][1] == str(home / ".local" / "share" / "applications")
+
+    def testLinuxRepairsLegacyLauncherOnce(self, tmp_path: Path, monkeypatch) -> None:
+        data = tmp_path / "custom data"
+        monkeypatch.setenv("XDG_DATA_HOME", str(data))
+        root = tmp_path / "checkout"
+        _touch(root / ".venv/bin/python")
+        source = _touch(root / "assets/icon.png")
+        source.write_bytes(b"new png")
+        icon = _touch(data / "icons/hicolor/512x512/apps/git-syncher.png")
+        desktop = _touch(data / "applications/git-syncher.desktop")
+        desktop.write_text("Icon=/old/checkout/assets/icon.png\n")
+        with (
+            patch.object(shortcuts.shutil, "which", return_value="update-desktop-database"),
+            patch.object(shortcuts.subprocess, "run") as update,
+        ):
+            assert shortcuts._installLinux(root).ok
+            registered = desktop.read_bytes()
+            assert b"StartupWMClass=Git-syncher" in registered
+            assert icon.read_bytes() == b"new png"
+            with patch.object(shortcuts, "NamedTemporaryFile", side_effect=AssertionError):
+                assert shortcuts._installLinux(root).ok
+            update.assert_called_once()
+        source.unlink()
+        assert not shortcuts._installLinux(root).ok
+        assert desktop.read_bytes() == registered
+        assert icon.read_bytes() == b"new png"
 
     # --------------------------------------------------------
     # Method: testDarwinSkipped

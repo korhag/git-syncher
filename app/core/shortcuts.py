@@ -6,13 +6,17 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Optional
 
 from app.core import windows_shortcut
 
 APP_NAME = "Git Syncher"
 APP_USER_MODEL_ID = "GitSyncher.Desktop"
-LINUX_DESKTOP_NAME = "git-syncher.desktop"
+LINUX_APP_ID = "git-syncher"
+LINUX_DESKTOP_NAME = f"{LINUX_APP_ID}.desktop"
+# GTK 3 capitalizes the first letter of the program name for the X11 class.
+LINUX_WM_CLASS = LINUX_APP_ID.capitalize()
 
 
 # ------------------------------------------------------------
@@ -122,10 +126,22 @@ def ensureWindowsShortcut(root: Path) -> ShortcutResult:
     return ShortcutResult(ok=True, message=f"Start Menu shortcut: {link_path}", path=link_path)
 
 
-# ------------------------------------------------------------
-# Function: _installLinux
-# Purpose: Write a .desktop file into the user application menu.
-# ------------------------------------------------------------
+def _writeIfChanged(path: Path, content: bytes) -> bool:
+    """Leave valid menu entries alone and never expose a partially written file."""
+    if path.is_file() and path.read_bytes() == content:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = NamedTemporaryFile(dir=path.parent, delete=False)
+    staging = Path(temp.name)
+    try:
+        with temp:
+            temp.write(content)
+        staging.replace(path)
+    finally:
+        staging.unlink(missing_ok=True)
+    return True
+
+
 def _installLinux(root: Path) -> ShortcutResult:
     python = _unixLauncher(root)
     if python is None:
@@ -134,17 +150,17 @@ def _installLinux(root: Path) -> ShortcutResult:
             message="Virtual environment was not found, so the application menu shortcut was not created.",
         )
 
-    applications = Path.home() / ".local" / "share" / "applications"
-    try:
-        applications.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        return ShortcutResult(
-            ok=False,
-            message=f"Could not open the application menu folder: {exc}",
-        )
-
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data.is_absolute():
+        data = Path.home() / ".local" / "share"
+    applications = data / "applications"
     desktop_path = applications / LINUX_DESKTOP_NAME
     icon_path = root / "assets" / "icon.png"
+    theme = data / "icons" / "hicolor"
+    installed_icon = theme / "512x512" / "apps" / f"{LINUX_APP_ID}.png"
+    if not icon_path.is_file():
+        return ShortcutResult(ok=False, message=f"The Git Syncher icon is missing: {icon_path}")
+
     lines = [
         "[Desktop Entry]",
         "Type=Application",
@@ -156,27 +172,30 @@ def _installLinux(root: Path) -> ShortcutResult:
         "Terminal=false",
         "Categories=Development;",
         "StartupNotify=true",
+        f"StartupWMClass={LINUX_WM_CLASS}",
+        f"Icon={LINUX_APP_ID}",
     ]
-    if icon_path.is_file():
-        lines.append(f"Icon={icon_path}")
     content = "\n".join(lines) + "\n"
 
     try:
-        desktop_path.write_text(content, encoding="utf-8", newline="\n")
+        if _writeIfChanged(installed_icon, icon_path.read_bytes()):
+            # Notify icon theme caches even if only the PNG contents changed.
+            os.utime(theme, None)
+        changed = _writeIfChanged(desktop_path, content.encode("utf-8"))
     except OSError as exc:
         return ShortcutResult(
             ok=False,
             message=f"Could not write the application menu shortcut: {exc}",
         )
 
-    updater = shutil.which("update-desktop-database")
+    updater = shutil.which("update-desktop-database") if changed else None
     if updater:
         try:
             subprocess.run(
                 [updater, str(applications)],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=3,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):

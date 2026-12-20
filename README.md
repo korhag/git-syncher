@@ -53,6 +53,10 @@ If `.venv` is missing or was created with Python 3.9 / old Flet, `run` will call
 
 On Windows and Linux you can also start it from the **Git Syncher** icon in the Start Menu or application menu after installing.
 
+On Raspberry Pi OS and Linux, **Update from Git and restart** installs the icon dependencies and refreshes the application menu. If you updated with a manual Git pull, run `bash scripts/install.sh` once. Git Syncher repairs the launcher at startup and uses the same teal icon on X11 and Wayland. If an old pinned icon stays generic, remove that pin and pin **Git Syncher** from the application menu again.
+
+On macOS, `./run.sh` opens the shared Flet viewer, so the Dock may show Flet's icon. A native macOS build uses the Git Syncher artwork from `assets/icon.png`. The source installer does not create a separate Mac application bundle.
+
 On Windows, right-click **Git Syncher** in Start or right-click its running taskbar icon and choose **Pin to taskbar**. If you pinned an older version, unpin the old **Git Syncher** and **Flet description** buttons once. Open **Git Syncher** from Start so it can refresh the shortcut, then pin it again.
 
 ## Update

@@ -5,6 +5,14 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.28.2] - 2026-12-20
+
+### Fixed
+
+- Raspberry Pi OS and Linux now associate the running window with the Git Syncher menu icon. Startup repairs outdated launchers automatically.
+- Windows now has ten icon sizes for clearer taskbar and Start Menu icons at different display scales.
+- The macOS installer now shows the correct launch instructions for the shared Flet viewer.
+
 ## [1.28.1] - 2026-12-20
 
 ### Fixed

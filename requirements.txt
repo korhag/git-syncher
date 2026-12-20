@@ -3,4 +3,7 @@
 # Pinned to the versions verified on Raspberry Pi OS (Flet desktop client).
 flet[all]==0.86.5
 cryptography==50.0.1
+# The Linux desktop viewer uses the app PNG for the X11 panel and switcher.
+python-xlib==0.33; sys_platform == "linux"
+Pillow==12.2.0; sys_platform == "linux"
 pytest==9.1.1
