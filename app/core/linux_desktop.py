@@ -95,20 +95,23 @@ def _prepareViewer(directory: Path) -> Path:
     return pid_file
 
 
-def runLinux(target, root: Path) -> None:
+def runLinux(target, root: Path, *, hidden=False) -> None:
     """Repair old installations and brand only this launch of the desktop client."""
-    assets = str(root / "assets")
+    from launcher import CODE, ROOT
+    assets = str((CODE if CODE != ROOT else root) / "assets")
+    options = {"view": ft.AppView.FLET_APP_HIDDEN} if hidden else {}
     if (not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
             or os.environ.get("FLET_FORCE_WEB_SERVER")
             or "FLET_PLATFORM" in os.environ or "FLET_DISPLAY_URL_PREFIX" in os.environ):
-        ft.run(target, assets_dir=assets)
+        ft.run(target, assets_dir=assets, **options)
         return
 
-    shortcut = installShortcuts(root)
-    if not shortcut.ok:
-        _logger.warning("%s", shortcut.message)
+    if not hidden:
+        shortcut = installShortcuts(root)
+        if not shortcut.ok:
+            _logger.warning("%s", shortcut.message)
     if "FLET_VIEW_PATH" in os.environ:
-        ft.run(target, assets_dir=assets)
+        ft.run(target, assets_dir=assets, **options)
         return
 
     with ExitStack() as startup:
@@ -124,7 +127,7 @@ def runLinux(target, root: Path) -> None:
             pid_file = _prepareViewer(Path(directory))
         except Exception as exc:
             _logger.warning("Using the default Flet viewer: %s", exc)
-            ft.run(target, assets_dir=assets)
+            ft.run(target, assets_dir=assets, **options)
             return
 
         os.environ["FLET_VIEW_PATH"] = directory
@@ -135,7 +138,7 @@ def runLinux(target, root: Path) -> None:
                 try:
                     pid = int(pid_file.read_text(encoding="ascii"))
                     threading.Thread(
-                        target=_setPanelIcon, args=(pid, root / "assets" / "icon.png"), daemon=True,
+                        target=_setPanelIcon, args=(pid, Path(assets) / "icon.png"), daemon=True,
                     ).start()
                 except (OSError, ValueError, RuntimeError) as exc:
                     _logger.warning("Could not identify the Flet viewer: %s", exc)
@@ -143,4 +146,4 @@ def runLinux(target, root: Path) -> None:
             startup.close()
             target(page)
 
-        ft.run(ready, assets_dir=assets)
+        ft.run(ready, assets_dir=assets, **options)

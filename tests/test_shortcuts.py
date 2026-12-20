@@ -43,6 +43,7 @@ def _touch(path: Path) -> Path:
 class TestInstallShortcuts:
     def testWindowsStartMenuShortcut(self, tmp_path: Path, monkeypatch) -> None:
         root = tmp_path / "my app"
+        _touch(root / "launcher.py")
         pythonw = _touch(root / ".venv" / "Scripts" / "pythonw.exe")
         icon = _touch(root / "assets" / "icon.ico")
         programs = tmp_path / "Redirected Programs"
@@ -52,11 +53,12 @@ class TestInstallShortcuts:
         assert result.ok
         assert result.path == programs / "Git Syncher.lnk"
         ensure.assert_called_once_with(result.path, windows_shortcut.Link(
-            target=pythonw, working_directory=root, arguments="-m app.main", icon=icon,
+            target=pythonw, working_directory=root, arguments="-I launcher.py", icon=icon,
             description="Git Syncher", app_id="GitSyncher.Desktop",
         ))
 
     def testWindowsRegistrationFailure(self, tmp_path: Path, monkeypatch) -> None:
+        _touch(tmp_path / "launcher.py")
         _touch(tmp_path / ".venv" / "Scripts" / "python.exe")
         _touch(tmp_path / "assets" / "icon.ico")
         monkeypatch.setattr(windows_shortcut, "programsFolder", lambda: tmp_path)
@@ -74,6 +76,7 @@ class TestInstallShortcuts:
     @pytest.mark.skipif(os.name != "nt", reason="exercises Windows shell links")
     def testRepairLegacyLinkAndKeepWorkingRegistration(self, tmp_path: Path, monkeypatch) -> None:
         root = tmp_path / "Derya'nın çalışma alanı"
+        _touch(root / "launcher.py")
         pythonw = _touch(root / ".venv" / "Scripts" / "pythonw.exe")
         icon = _touch(root / "assets" / "icon.ico")
         programs = tmp_path / "Programs"
@@ -90,7 +93,7 @@ class TestInstallShortcuts:
 
         assert shortcuts.ensureWindowsShortcut(root).ok
         assert windows_shortcut.readLink(link) == windows_shortcut.Link(
-            target=pythonw, working_directory=root, arguments="-m app.main", icon=icon,
+            target=pythonw, working_directory=root, arguments="-I launcher.py", icon=icon,
             description="Git Syncher", app_id="GitSyncher.Desktop",
         )
         # Verify Explorer sees the same ID through its independent automation API.
@@ -108,6 +111,7 @@ class TestInstallShortcuts:
         # A failed refresh must leave the previous working shortcut intact.
         old_bytes = link.read_bytes()
         new_root = tmp_path / "new folder"
+        _touch(new_root / "launcher.py")
         _touch(new_root / ".venv" / "Scripts" / "pythonw.exe")
         _touch(new_root / "assets" / "icon.ico")
         with patch.object(windows_shortcut, "_save_link", side_effect=OSError("disk full")):
@@ -125,6 +129,7 @@ class TestInstallShortcuts:
         monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         root = tmp_path / "my app"
         python = _touch(root / ".venv" / "bin" / "python")
+        launcher = _touch(root / "launcher.py")
         icon = root / "assets" / "icon.png"
         icon.parent.mkdir(parents=True)
         icon.write_bytes(b"png")
@@ -140,7 +145,8 @@ class TestInstallShortcuts:
         assert result.ok is True
         assert result.path == desktop
         text = desktop.read_text(encoding="utf-8")
-        assert f"Exec={shortcuts._desktopQuote(str(python))} -m app.main" in text
+        assert f"Exec={shortcuts._desktopQuote(str(python))} -I {shortcuts._desktopQuote(str(launcher))}" in text
+        assert "Categories=Development;RevisionControl;" in text
         assert f"Path={root}" in text
         assert "Icon=git-syncher\n" in text
         assert "StartupWMClass=Git-syncher\n" in text
@@ -158,6 +164,7 @@ class TestInstallShortcuts:
     def testLinuxUpdatesDesktopDatabase(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.delenv("XDG_DATA_HOME", raising=False)
         root = tmp_path / "repo"
+        _touch(root / "launcher.py")
         _touch(root / ".venv" / "bin" / "python")
         _touch(root / "assets" / "icon.png")
         home = tmp_path / "home"
@@ -182,6 +189,7 @@ class TestInstallShortcuts:
         data = tmp_path / "custom data"
         monkeypatch.setenv("XDG_DATA_HOME", str(data))
         root = tmp_path / "checkout"
+        _touch(root / "launcher.py")
         _touch(root / ".venv/bin/python")
         source = _touch(root / "assets/icon.png")
         source.write_bytes(b"new png")

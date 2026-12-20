@@ -32,7 +32,7 @@ if sys.platform == "win32":
 
 _EVENT_MODIFY_STATE = 0x0002
 _ERROR_FILE_NOT_FOUND = 2
-_INFINITE = 0xFFFFFFFF
+_WAIT_TIMEOUT = 258
 _logger = logging.getLogger(__name__)
 
 
@@ -92,7 +92,13 @@ class WindowsActivation:
             self._thread.start()
 
     def _listen(self) -> None:
-        while _kernel.WaitForSingleObject(self._handle, _INFINITE) == 0:
+        # During handoff the new listener can consume the old listener's wake-up.
+        while not self._stopping:
+            result = _kernel.WaitForSingleObject(self._handle, 1000)
+            if result == _WAIT_TIMEOUT:
+                continue
+            if result != 0:
+                return
             if self._stopping:
                 return
             page = self._page

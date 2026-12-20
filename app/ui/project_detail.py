@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable, Optional
 
 import flet as ft
@@ -9,6 +10,7 @@ from app.core.changelog import ChangelogParser
 from app.core.git_service import BranchInfo, GitService, PullPreview
 from app.core.os_open import openFolderInExplorer, openRemoteInBrowser
 from app.core.store import VaultStore
+from app.core.shortcuts import projectRoot
 from app.models.project import (
     FileChange,
     FileChangeKind,
@@ -915,6 +917,8 @@ class ProjectDetailView:
             assert outcome is not None
             self._handleOutcome(outcome, retry=self.doPull)
             if outcome.success:
+                if Path(project.path).resolve() == projectRoot():
+                    self.dashboard.updates.check()
                 try:
                     self.store.save()
                 except Exception:
@@ -1349,6 +1353,8 @@ class ProjectDetailView:
             assert outcome is not None
             self._handleOutcome(outcome, retry=lambda: self._testBranch(name))
             if outcome.success:
+                if Path(project.path).resolve() == projectRoot():
+                    self.dashboard.updates.check()
                 try:
                     self.store.save()
                 except Exception:

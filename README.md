@@ -53,7 +53,7 @@ If `.venv` is missing or was created with Python 3.9 / old Flet, `run` will call
 
 On Windows and Linux you can also start it from the **Git Syncher** icon in the Start Menu or application menu after installing.
 
-On Raspberry Pi OS and Linux, **Update from Git and restart** installs the icon dependencies and refreshes the application menu. If you updated with a manual Git pull, run `bash scripts/install.sh` once. Git Syncher repairs the launcher at startup and uses the same teal icon on X11 and Wayland. If an old pinned icon stays generic, remove that pin and pin **Git Syncher** from the application menu again.
+On Raspberry Pi OS, open **Applications → Programming → Git Syncher** or search for **Git Syncher**. The Linux installer registers the icon and menu entry for the current user. The app checks that entry on startup. If it goes missing, open `./run.sh` and choose **Settings → Repair app shortcut**. Reopen the menu and replace any old generic pin with the new entry.
 
 On macOS, `./run.sh` opens the shared Flet viewer, so the Dock may show Flet's icon. A native macOS build uses the Git Syncher artwork from `assets/icon.png`. The source installer does not create a separate Mac application bundle.
 
@@ -61,7 +61,15 @@ On Windows, right-click **Git Syncher** in Start or right-click its running task
 
 ## Update
 
-The restart icon on the dashboard (**Update from Git and restart**) downloads the latest Git Syncher, reinstalls Python packages when `requirements.txt` changed, refreshes the menu icon, and starts the app again. If the download fails (no network, or you have local edits in this folder), you can restart the current version anyway.
+**Coming from v1.28.2 or earlier?** After getting this release, close the old app and start it once with `./run.sh` or `run.bat`. Unlock your vault as usual. On Linux, run `bash scripts/install.sh` first if you skipped an installer update.
+
+1. Bring newer commits into the Git Syncher folder, for example with **Pull** on its project. The updater checks only this local folder. It checks on unlock, every minute while unlocked, after pulling the app project and when you click the dashboard footer.
+2. Select **Update to v…** to review the version, local commit and release notes. Choose **Later** or **Update now**. Only approve code you trust with your unlocked vault. The app requires a newer committed version, a matching dated changelog entry and clean application files.
+3. Git Syncher waits for project checks and builds a separate copy under `data/builds`. Changed requirements are installed in a separate environment and may need internet access to PyPI. If startup fails, keep using your current window and select **Retry update**.
+
+The new desktop window opens on the dashboard with the same vault, window size and scroll position. The old window closes after the new one is ready. A private one-time pipe passes the unlocked vault key directly to the new process. The updater never saves the key or asks for the master password. Locking or opening the app normally still requires your password.
+
+The launcher keeps the active and previous builds separate from the editable checkout and the vault files. Use the menu entry or run script on subsequent launches. Keep the original installation folder and its `.venv` in place.
 
 ## First launch
 

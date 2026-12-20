@@ -10,6 +10,7 @@ from tempfile import NamedTemporaryFile
 from typing import Optional
 
 from app.core import windows_shortcut
+from launcher import ROOT
 
 APP_NAME = "Git Syncher"
 APP_USER_MODEL_ID = "GitSyncher.Desktop"
@@ -36,7 +37,7 @@ class ShortcutResult:
 # Purpose: Repo root (folder that contains run.bat / run.sh).
 # ------------------------------------------------------------
 def projectRoot() -> Path:
-    return Path(__file__).resolve().parents[2]
+    return ROOT
 
 
 # ------------------------------------------------------------
@@ -104,6 +105,8 @@ def ensureWindowsShortcut(root: Path) -> ShortcutResult:
     python = _windowsLauncher(root)
     if python is None:
         return ShortcutResult(ok=False, message="Virtual environment was not found.")
+    if not (root / "launcher.py").is_file():
+        return ShortcutResult(ok=False, message="Git Syncher launcher.py is missing. Restore the app folder.")
     icon = root / "assets" / "icon.ico"
     if not icon.is_file():
         return ShortcutResult(ok=False, message=f"The Git Syncher icon is missing: {icon}")
@@ -115,7 +118,7 @@ def ensureWindowsShortcut(root: Path) -> ShortcutResult:
             windows_shortcut.Link(
                 target=python,
                 working_directory=root,
-                arguments="-m app.main",
+                arguments="-I launcher.py",
                 icon=icon,
                 description=APP_NAME,
                 app_id=APP_USER_MODEL_ID,
@@ -143,6 +146,8 @@ def _writeIfChanged(path: Path, content: bytes) -> bool:
 
 
 def _installLinux(root: Path) -> ShortcutResult:
+    if not (root / "launcher.py").is_file():
+        return ShortcutResult(ok=False, message="Git Syncher launcher.py is missing. Restore the app folder.")
     python = _unixLauncher(root)
     if python is None:
         return ShortcutResult(
@@ -167,10 +172,12 @@ def _installLinux(root: Path) -> ShortcutResult:
         "Version=1.1",
         f"Name={APP_NAME}",
         "Comment=Track and sync local Git projects",
-        f"Exec={_desktopQuote(str(python))} -m app.main",
+        f"Exec={_desktopQuote(str(python))} -I {_desktopQuote(str(root / 'launcher.py'))}",
         f"Path={root}",
         "Terminal=false",
-        "Categories=Development;",
+        "Categories=Development;RevisionControl;",
+        "GenericName=Git repository manager",
+        "Keywords=sync;version control;pull;push;commit;",
         "StartupNotify=true",
         f"StartupWMClass={LINUX_WM_CLASS}",
         f"Icon={LINUX_APP_ID}",
@@ -203,7 +210,7 @@ def _installLinux(root: Path) -> ShortcutResult:
 
     return ShortcutResult(
         ok=True,
-        message=f"Application menu shortcut: {desktop_path}",
+        message="Git Syncher is registered in the applications menu. Look under Programming on Raspberry Pi OS.",
         path=desktop_path,
     )
 

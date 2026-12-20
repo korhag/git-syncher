@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from launcher import ROOT
+
 
 DEFAULT_VAULT_NAME = "Default"
 LEGACY_VAULT_FILE = "vault.enc"
@@ -38,8 +40,7 @@ class VaultRegistry:
     #        Defaults to <repo>/data.
     # --------------------------------------------------------
     def __init__(self, data_dir: Optional[Path] = None) -> None:
-        root = Path(__file__).resolve().parents[2]
-        self.data_dir = data_dir or (root / "data")
+        self.data_dir = data_dir or (ROOT / "data")
         self._entries: list[VaultEntry] = []
         self._last_id: str = ""
         self._load()

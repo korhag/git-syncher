@@ -14,9 +14,8 @@ from app.core.actions import ActionChoice, ActionId, ActionOutcome
 from app.core.folder_picker import expandFolderPath, pickDirectory
 from app.core.git_service import GitService
 from app.core.os_open import openFolderInExplorer, openRemoteInBrowser
-from app.core.restart import restartApp
 from app.core.store import VaultStore
-from app.core.updater import UpdateResult, updateApp
+from app.ui.updates import Updates
 from app.models.account import VaultAccount, findAccountByKey
 from app.models.project import ProjectConfig, ProjectStatus, SuggestedAction
 from app.ui.activity import activityRows
@@ -102,6 +101,7 @@ class DashboardView:
         on_open_project: Callable[[str], None],
         on_lock: Callable[[], None],
         on_open_settings: Callable[[], None] | None = None,
+        on_updated: Callable[[], None] = lambda: None,
     ) -> None:
         self.page = page
         self.store = store
@@ -123,12 +123,14 @@ class DashboardView:
         self._refresh_minutes = 0
         self._auto_timer: asyncio.TimerHandle | None = None
         self._disposed = False
+        self.updates = Updates(self, on_updated)
+        self.scroll_offset = 0.0
         self._config_controls: list[ft.Control] = []
         self._pending_folders: set[str] = set()
         self.empty_state = self._buildEmptyState()
         self.card_grid = ft.GridView(
             expand=True,
-
+            on_scroll=lambda event: setattr(self, "scroll_offset", event.pixels),
             spacing=10,
             run_spacing=10,
             padding=2,
@@ -149,6 +151,7 @@ class DashboardView:
     # Purpose: Construct the dashboard layout.
     # --------------------------------------------------------
     def build(self) -> ft.Control:
+        self.updates.visible = True
         open_settings = self.on_open_settings
         header = ft.Column(
             [
@@ -181,11 +184,6 @@ class DashboardView:
                             on_click=lambda _e: self.openAddProjectDialog(),
                         ),
                         ft.IconButton(
-                            icon=ft.Icons.RESTART_ALT,
-                            tooltip="Update from Git and restart",
-                            on_click=lambda _e: self._confirmUpdate(),
-                        ),
-                        ft.IconButton(
                             icon=ft.Icons.LOCK,
                             tooltip="Lock vault",
                             on_click=lambda _e: self.on_lock(),
@@ -200,13 +198,13 @@ class DashboardView:
             tight=True,
         )
 
-        # Accounts, Add and Restart can change a running check's configuration.
-        self._config_controls = header.controls[1].controls[3:6]
+        self._config_controls = header.controls[1].controls[3:5]
         self.page.on_resize = self._resize
         self._resize()
         self._renderProgress()
         footer = ft.Row(
             [
+                self.updates.button,
                 ft.Container(expand=True),
                 ft.Text(
                     f"v{__version__}",
@@ -229,72 +227,6 @@ class DashboardView:
                 ],
                 expand=True,
             ),
-        )
-
-    # --------------------------------------------------------
-    # Method: _confirmUpdate
-    # Purpose: Confirm, download this app from Git, refresh the menu
-    #          icon, then relaunch. Offer a plain restart if that fails.
-    # --------------------------------------------------------
-    def _confirmUpdate(self) -> None:
-        def do_update() -> None:
-            def work() -> UpdateResult:
-                return updateApp()
-
-            def done(result: Optional[UpdateResult], error: Optional[BaseException]) -> None:
-                if error is not None or result is None or not result.ok:
-                    if error is not None:
-                        reason = str(error)
-                    elif result is not None:
-                        reason = result.message
-                    else:
-                        reason = "Update failed."
-                    self._offerRestartAnyway(reason)
-                    return
-                self._restartOrWarn()
-
-            self.busy.runOrSnack("Updating from Git…", work, on_done=done)
-
-        Dialogs.showYesNo(
-            self.page,
-            title="Update and restart?",
-            message=(
-                "This downloads the latest Git Syncher from Git, "
-                "refreshes the Start Menu or application menu icon, "
-                "then starts the app again."
-            ),
-            confirm_label="Update and restart",
-            on_confirm=do_update,
-        )
-
-    # --------------------------------------------------------
-    # Method: _offerRestartAnyway
-    # Purpose: Update failed. Let the user keep working or relaunch
-    #          the version that is already installed.
-    # --------------------------------------------------------
-    def _offerRestartAnyway(self, reason: str) -> None:
-        Dialogs.showWarningChoice(
-            self.page,
-            title="Update failed",
-            message=f"{reason}\n\nRestart the current version anyway?",
-            stay_label="Stay",
-            continue_label="Restart anyway",
-            on_stay=lambda: None,
-            on_continue=self._restartOrWarn,
-        )
-
-    # --------------------------------------------------------
-    # Method: _restartOrWarn
-    # Purpose: Relaunch via the venv interpreter, or explain why not.
-    # --------------------------------------------------------
-    def _restartOrWarn(self) -> None:
-        if restartApp(self.page):
-            self.leave()
-            return
-        Dialogs.showSnack(
-            self.page,
-            "Could not find the app's Python. Run the installer again.",
-            error=True,
         )
 
     # --------------------------------------------------------
@@ -346,7 +278,7 @@ class DashboardView:
         self.pauseAutoRefresh()
         if minutes is not None:
             self._refresh_minutes = minutes
-        if self._disposed or not self._refresh_minutes or self.pending or not self.store.projects:
+        if self._disposed or self.updates.applying or not self._refresh_minutes or self.pending or not self.store.projects:
             return
         self._auto_timer = asyncio.get_running_loop().call_later(
             self._refresh_minutes * 60, self._autoRefresh
@@ -362,12 +294,14 @@ class DashboardView:
 
     def leave(self) -> None:
         """Keep completed results but stop dashboard-only activity while off screen."""
+        self.updates.visible = False
         self.scheduleAutoRefresh(0)
         self._scroll_on_finish = False
         self.page.on_resize = None
 
     def dispose(self) -> None:
         self._disposed = True
+        self.updates.dispose()
         self.leave()
         self.cancel()
         self.statuses.clear()

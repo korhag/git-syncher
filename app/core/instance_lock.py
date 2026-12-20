@@ -5,14 +5,15 @@ import sys
 from pathlib import Path
 from typing import Optional, TextIO
 
+from launcher import ROOT
+
 
 # ------------------------------------------------------------
 # Function: defaultLockPath
 # Purpose: Lock file next to the vault under data/.
 # ------------------------------------------------------------
 def defaultLockPath() -> Path:
-    root = Path(__file__).resolve().parents[2]
-    return root / "data" / "git-syncher.lock"
+    return ROOT / "data" / "git-syncher.lock"
 
 
 # ------------------------------------------------------------
@@ -59,7 +60,7 @@ class InstanceLock:
 
     # --------------------------------------------------------
     # Method: release
-    # Purpose: Unlock and close; delete lock file when possible.
+    # Keep the inode stable across a transfer and concurrent launch attempts.
     # --------------------------------------------------------
     def release(self) -> None:
         handle = self._handle
@@ -72,11 +73,6 @@ class InstanceLock:
             pass
         try:
             handle.close()
-        except OSError:
-            pass
-        try:
-            if self.lock_path.is_file():
-                self.lock_path.unlink()
         except OSError:
             pass
 
@@ -130,7 +126,7 @@ class InstanceLock:
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
-# Module-level lock held by the running app (restart must release it).
+# Module-level lock held by the active desktop window.
 _APP_LOCK: Optional[InstanceLock] = None
 
 
@@ -145,12 +141,19 @@ def getAppLock() -> InstanceLock:
     return _APP_LOCK
 
 
-# ------------------------------------------------------------
-# Function: acquireAppLock
-# Purpose: Try to become the single running instance.
-# ------------------------------------------------------------
+def transferGate() -> InstanceLock:
+    """Keep normal launches out while the two windows exchange the main lock."""
+    return InstanceLock(getAppLock().lock_path.with_suffix(".transfer"))
+
+
 def acquireAppLock() -> bool:
-    return getAppLock().tryAcquire()
+    gate = transferGate()
+    if not gate.tryAcquire():
+        return False
+    try:
+        return getAppLock().tryAcquire()
+    finally:
+        gate.release()
 
 
 # ------------------------------------------------------------

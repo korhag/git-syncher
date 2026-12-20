@@ -27,7 +27,7 @@ class VaultCrypto:
     # --------------------------------------------------------
     def __init__(self, salt: Optional[bytes] = None) -> None:
         self.salt = salt if salt is not None else os.urandom(_SALT_BYTES)
-        self._fernet: Optional[Fernet] = None
+        self._key: Optional[bytes] = None
 
     # --------------------------------------------------------
     # Method: deriveKey
@@ -52,22 +52,30 @@ class VaultCrypto:
     # Output: None
     # --------------------------------------------------------
     def unlock(self, password: str) -> None:
-        key = self.deriveKey(password)
-        self._fernet = Fernet(key)
+        self.bindSession(self.deriveKey(password))
+
+    def bindSession(self, key: bytes) -> None:
+        Fernet(key)  # Validate the encoding before retaining the key.
+        self._key = key
+
+    def sessionKey(self) -> bytes:
+        if self._key is None:
+            raise RuntimeError("Vault is locked. Call unlock() first.")
+        return self._key
 
     # --------------------------------------------------------
     # Method: isUnlocked
     # Purpose: Whether a key has been derived and stored.
     # --------------------------------------------------------
     def isUnlocked(self) -> bool:
-        return self._fernet is not None
+        return self._key is not None
 
     # --------------------------------------------------------
     # Method: lock
     # Purpose: Clear the in-memory Fernet key.
     # --------------------------------------------------------
     def lock(self) -> None:
-        self._fernet = None
+        self._key = None
 
     # --------------------------------------------------------
     # Method: encrypt
@@ -76,9 +84,7 @@ class VaultCrypto:
     # Output: bytes - Fernet token
     # --------------------------------------------------------
     def encrypt(self, plaintext: bytes) -> bytes:
-        if self._fernet is None:
-            raise RuntimeError("Vault is locked. Call unlock() first.")
-        return self._fernet.encrypt(plaintext)
+        return Fernet(self.sessionKey()).encrypt(plaintext)
 
     # --------------------------------------------------------
     # Method: decrypt
@@ -87,10 +93,8 @@ class VaultCrypto:
     # Output: bytes - plaintext
     # --------------------------------------------------------
     def decrypt(self, token: bytes) -> bytes:
-        if self._fernet is None:
-            raise RuntimeError("Vault is locked. Call unlock() first.")
         try:
-            return self._fernet.decrypt(token)
+            return Fernet(self.sessionKey()).decrypt(token)
         except InvalidToken as exc:
             raise ValueError("Wrong master password or corrupted vault.") from exc
 

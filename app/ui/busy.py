@@ -86,16 +86,20 @@ class BusyOverlay:
         message: str,
         fn: Callable[[], T],
         on_done: Optional[Callable[[Optional[T], Optional[BaseException]], None]] = None,
+        *, wait_for: list[asyncio.Task] | None = None,
     ) -> bool:
         if self._busy:
             return False
         self._busy = True
 
         async def _task() -> None:
-            self.show(message)
+            self.show("Finishing project checks…" if wait_for else message)
             result: Optional[T] = None
             error: Optional[BaseException] = None
             try:
+                if wait_for:
+                    await asyncio.gather(*wait_for, return_exceptions=True)
+                    self.show(message)
                 result = await asyncio.to_thread(fn)
             except BaseException as exc:  # noqa: BLE001 — surface to UI callback
                 error = exc

@@ -5,6 +5,18 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.29.0] - 2026-12-20
+
+### Added
+
+- Check the local Git Syncher folder for newer releases and review their notes from the dashboard.
+- Prepare updates separately and switch windows with the current vault unlocked. If preparation or startup fails, keep working in the original window.
+- Repair the application menu shortcut from Settings and find Git Syncher under Programming on Raspberry Pi OS.
+
+### Changed
+
+- The app updater no longer pulls from a remote. Use the usual project Pull action or update the folder yourself.
+
 ## [1.28.2] - 2026-12-20
 
 ### Fixed

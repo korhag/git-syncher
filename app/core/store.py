@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.core.crypto import VaultCrypto
+from launcher import ROOT
 from app.models.account import VaultAccount
 from app.models.project import ProjectConfig
 
@@ -40,8 +41,7 @@ class VaultStore:
     # Purpose: Point at a vault file path under data/.
     # --------------------------------------------------------
     def __init__(self, vault_path: Optional[Path] = None) -> None:
-        root = Path(__file__).resolve().parents[2]
-        self.vault_path = vault_path or (root / "data" / "vault.enc")
+        self.vault_path = vault_path or (ROOT / "data" / "vault.enc")
         self.crypto: Optional[VaultCrypto] = None
         self.projects: list[ProjectConfig] = []
         self.accounts: list[VaultAccount] = []
@@ -133,6 +133,14 @@ class VaultStore:
     # Output: bool - True if unlock succeeded.
     # --------------------------------------------------------
     def unlockVault(self, password: str) -> bool:
+        return self._open(password=password)
+
+    def resumeSession(self, key: bytes) -> bool:
+        """Authenticate the on-disk vault before accepting a live update."""
+        self.lock()
+        return self._open(key=key)
+
+    def _open(self, *, password: str | None = None, key: bytes | None = None) -> bool:
         if not self.vaultExists():
             raise FileNotFoundError("Vault does not exist. Create one first.")
         raw = self.vault_path.read_bytes()
@@ -148,10 +156,16 @@ class VaultStore:
         salt_hex = envelope["salt"]
         fingerprint = envelope.get("fingerprint", "")
         crypto = VaultCrypto.fromSaltHex(salt_hex)
-        expected = VaultCrypto.passwordFingerprint(password, crypto.salt)
-        if fingerprint and fingerprint != expected:
+        if password is not None:
+            expected = VaultCrypto.passwordFingerprint(password, crypto.salt)
+            if fingerprint and fingerprint != expected:
+                return False
+            crypto.unlock(password)
+            fingerprint = expected
+        elif key is not None:
+            crypto.bindSession(key)
+        else:
             return False
-        crypto.unlock(password)
         try:
             plaintext = crypto.decrypt(bytes.fromhex(envelope["payload"]))
         except (ValueError, TypeError):
@@ -160,16 +174,14 @@ class VaultStore:
             data = json.loads(plaintext.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise VaultDamagedError(VAULT_DAMAGED_MESSAGE) from exc
-        self.crypto = crypto
-        self._fingerprint = expected
         version = int(data.get("version", 1))
-        self.projects = [ProjectConfig.fromDict(item) for item in data.get("projects", [])]
-        if version >= 2:
-            self.accounts = [
-                VaultAccount.fromDict(item) for item in data.get("accounts", [])
-            ]
-        else:
-            self.accounts = []
+        if key is not None and version not in (1, VAULT_VERSION):
+            raise ValueError("Unsupported vault version.")
+        projects = [ProjectConfig.fromDict(item) for item in data.get("projects", [])]
+        accounts = [VaultAccount.fromDict(item) for item in data.get("accounts", [])] if version >= 2 else []
+        self.projects, self.accounts = projects, accounts
+        self.crypto = crypto
+        self._fingerprint = fingerprint
         return True
 
     # --------------------------------------------------------

@@ -23,4 +23,4 @@ if ! venvIsReady; then
   exit 1
 fi
 
-exec .venv/bin/python -m app.main
+exec .venv/bin/python -I launcher.py

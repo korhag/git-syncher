@@ -18,8 +18,8 @@ if "%NEED_INSTALL%"=="1" (
 )
 
 if exist ".venv\Scripts\pythonw.exe" (
-  start "" "%~dp0.venv\Scripts\pythonw.exe" -m app.main
+  start "" "%~dp0.venv\Scripts\pythonw.exe" -I launcher.py
 ) else (
-  start "" "%~dp0.venv\Scripts\python.exe" -m app.main
+  start "" "%~dp0.venv\Scripts\python.exe" -I launcher.py
 )
 exit /b %errorlevel%

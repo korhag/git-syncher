@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+import sys
 from typing import Callable
 
 import flet as ft
 
 from app.core.settings import AppSettings, INTERVAL_ERROR, MAX_REFRESH_MINUTES
+from app.core.shortcuts import installShortcuts
 
 
 class SettingsView:
@@ -20,6 +23,11 @@ class SettingsView:
         self.page = page
         self.on_save = on_save
         self.on_back = on_back
+        self.repair = ft.OutlinedButton(
+            "Repair app shortcut", icon=ft.Icons.APPS, on_click=self._repair,
+            visible=sys.platform.startswith("linux") or sys.platform == "win32",
+        )
+        self.feedback = ft.Text("", size=13, visible=False, selectable=True)
         self.interval = ft.TextField(
             label="Automatic refresh interval (minutes)",
             value=str(settings.refresh_interval_minutes),
@@ -28,6 +36,22 @@ class SettingsView:
             on_change=self._clearError,
             on_submit=self._save,
         )
+
+    async def _repair(self, _event) -> None:
+        self.repair.disabled = True
+        self.feedback.visible = False
+        self.page.update()
+        try:
+            result = await asyncio.to_thread(installShortcuts)
+            self.feedback.value = result.message
+            self.feedback.color = ft.Colors.PRIMARY if result.ok else ft.Colors.ERROR
+        except OSError:
+            self.feedback.value = "Could not repair the shortcut. Check application folder permissions."
+            self.feedback.color = ft.Colors.ERROR
+        finally:
+            self.feedback.visible = True
+            self.repair.disabled = False
+            self.page.update()
 
     def _clearError(self, _event) -> None:
         if self.interval.error:
@@ -86,6 +110,9 @@ class SettingsView:
                     [ft.FilledButton("Save", icon=ft.Icons.CHECK, on_click=self._save)],
                     alignment=ft.MainAxisAlignment.END,
                 ),
+                ft.Divider(visible=self.repair.visible),
+                self.repair,
+                self.feedback,
             ],
             horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             spacing=10,

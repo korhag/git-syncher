@@ -7,6 +7,8 @@ import time
 
 import flet as ft
 
+from app import __version__
+from launcher import CODE, ROOT
 from app.core.close_check import closeWarningMessage, unsyncedProjectNames
 from app.core.git_service import GitService
 from app.core.instance_lock import (
@@ -41,7 +43,7 @@ class GitSyncherApp:
     # Method: __init__
     # Purpose: Create the vault registry, store, and git service.
     # --------------------------------------------------------
-    def __init__(self, page: ft.Page) -> None:
+    def __init__(self, page: ft.Page, *, restoring=False) -> None:
         self.page = page
         self.registry = VaultRegistry()
         self.settings_store = SettingsStore(self.registry.data_dir)
@@ -69,7 +71,8 @@ class GitSyncherApp:
                 expand=True,
             )
         )
-        self.showUnlock()
+        if not restoring:
+            self.showUnlock()
 
     # --------------------------------------------------------
     # Method: _configurePage
@@ -114,6 +117,7 @@ class GitSyncherApp:
     def _beginCloseCheck(self) -> None:
         self._close_check_in_progress = True
         if self.dashboard:
+            self.dashboard.updates.cancelApply()
             self.dashboard.pauseAutoRefresh()
         self.busy.whenIdle(self._scanThenConfirmClose)
 
@@ -189,6 +193,9 @@ class GitSyncherApp:
     # Purpose: Allow native close and destroy the window.
     # --------------------------------------------------------
     def _destroyWindow(self) -> None:
+        if self.dashboard:
+            self.dashboard.dispose()
+        self.store.lock()
         self._close_check_in_progress = False
         self._close_prompt_open = False
         self.page.window.prevent_close = False
@@ -242,7 +249,7 @@ class GitSyncherApp:
     # Method: showDashboard
     # Purpose: Main project list after vault unlock.
     # --------------------------------------------------------
-    def showDashboard(self) -> None:
+    def showDashboard(self, *, defer=False) -> None:
         self.clear()
         just_unlocked = self.dashboard is None
         if self.dashboard is None:
@@ -254,13 +261,27 @@ class GitSyncherApp:
                 on_open_project=self.showProjectDetail,
                 on_lock=self.lockVault,
                 on_open_settings=self.showSettings,
+                on_updated=self._destroyWindow,
             )
         self.root_content.content = self.dashboard.build()
         self.page.update()
+        if defer:
+            return
+        if just_unlocked and self.store.crypto and self.store.crypto.isUnlocked():
+            self.dashboard.updates.start()
         minutes = self.settings.refresh_interval_minutes
         if just_unlocked and minutes and self.store.projects:
             self.dashboard.refreshAll()
         self.dashboard.scheduleAutoRefresh(minutes)
+
+    def resumeDashboard(self, offset: float) -> None:
+        dashboard = self.dashboard
+        if offset and self.store.projects:
+            self.page.run_task(dashboard.card_grid.scroll_to, offset=offset)
+        dashboard.updates.start()
+        dashboard.scheduleAutoRefresh(self.settings.refresh_interval_minutes)
+        dashboard.refreshAll()
+        Dialogs.showSnack(self.page, f"Updated to v{__version__}. Your vault is still unlocked.")
 
     def showSettings(self) -> None:
         self.clear()
@@ -326,7 +347,7 @@ def main(page: ft.Page) -> None:
 # Purpose: Start Flet with ft.run (0.80+). Fail clearly if the
 #          venv still has Flet 0.28 from Python 3.9.
 # ------------------------------------------------------------
-def runApp(target, activation: WindowsActivation | None = None) -> None:
+def runApp(target, activation: WindowsActivation | None = None, *, hidden=False) -> None:
     if not callable(getattr(ft, "run", None)):
         flet_ver = getattr(getattr(ft, "version", None), "version", None) or "unknown"
         raise SystemExit(
@@ -336,36 +357,40 @@ def runApp(target, activation: WindowsActivation | None = None) -> None:
             "  rm -rf .venv && ./install.sh"
         )
     root = projectRoot()
+    assets = (CODE if CODE != ROOT else root) / "assets"
+    options = {"view": ft.AppView.FLET_APP_HIDDEN} if hidden else {}
     if sys.platform.startswith("linux"):
         from app.core.linux_desktop import runLinux
 
-        runLinux(target, root)
+        runLinux(target, root, hidden=hidden)
         return
     if sys.platform != "win32":
-        ft.run(target, assets_dir=str(root / "assets"))
+        ft.run(target, assets_dir=str(assets), **options)
         return
 
     os.environ["FLET_APP_USER_MODEL_ID"] = APP_USER_MODEL_ID
-    shortcut = ensureWindowsShortcut(root)
-    if not shortcut.ok:
-        _logger.warning("%s", shortcut.message)
+    if not hidden:
+        shortcut = ensureWindowsShortcut(root)
+        if not shortcut.ok:
+            _logger.warning("%s", shortcut.message)
 
     def showApp(page: ft.Page) -> None:
         # Flet processes the title, content, and ICO before showing the
         # native window. The application ID is already set by its runner.
-        icon = root / "assets" / "icon.ico"
+        icon = assets / "icon.ico"
         if icon.is_file():
             page.window.icon = str(icon)
         try:
             target(page)
         finally:
             # Let Flet display its startup error if initialization failed.
-            page.window.visible = True
-            page.update()
+            if not hidden:
+                page.window.visible = True
+                page.update()
         if activation is not None:
             activation.attach(page)
 
-    ft.run(showApp, view=ft.AppView.FLET_APP_HIDDEN, assets_dir=str(root / "assets"))
+    ft.run(showApp, view=ft.AppView.FLET_APP_HIDDEN, assets_dir=str(assets))
 
 
 # ------------------------------------------------------------
@@ -373,6 +398,10 @@ def runApp(target, activation: WindowsActivation | None = None) -> None:
 # Purpose: Shared entry point for the shortcut, scripts, and restarts.
 # ------------------------------------------------------------
 def launchApp() -> None:
+    if sys.argv[1:] == ["--handoff"]:
+        from app.core.handoff import receive
+        receive(runApp, GitSyncherApp)
+        return
     if sys.platform == "win32":
         lock_path = getAppLock().lock_path
         # The new process can start before the previous viewer exits.
@@ -400,4 +429,6 @@ def launchApp() -> None:
 
 
 if __name__ == "__main__":
-    launchApp()
+    # Also migrate shortcuts created by earlier releases using python -m app.main.
+    from launcher import launch
+    launch()
