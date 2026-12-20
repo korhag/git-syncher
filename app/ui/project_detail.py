@@ -56,7 +56,10 @@ class ProjectDetailView:
         self.status: Optional[ProjectStatus] = None
         self.branches: list[BranchInfo] = []
         self._merge_explain: dict[str, str] = {}
-        self.body = ft.Column(expand=True, scroll=ft.ScrollMode.AUTO, spacing=12)
+        self.body = ft.ListView(
+            expand=True, scroll=ft.ScrollMode.ADAPTIVE, spacing=10,
+            padding=ft.Padding.only(right=12),
+        )
         self.header_status = ft.Column(spacing=2, tight=True)
 
     # --------------------------------------------------------
@@ -75,98 +78,84 @@ class ProjectDetailView:
         project = self.project
         title = project.name if project else "Project"
 
-        toolbar = ft.Column(
+        self.settings = ft.Row(
             [
-                ft.Row(
-                    [
-                        ft.IconButton(
-                            icon=ft.Icons.ARROW_BACK,
-                            tooltip="Back",
-                            on_click=lambda _e: self.on_back(),
-                        ),
-                        ft.Text(
-                            title,
-                            size=20,
-                            weight=ft.FontWeight.BOLD,
-                            expand=True,
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                        ),
-                    ],
-                    spacing=4,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ft.IconButton(
+                    icon=ft.Icons.FOLDER_OPEN,
+                    tooltip="Open project folder",
+                    on_click=lambda _: self._openProjectFolder(),
                 ),
-                ft.Row(
-                    [
-                        ft.IconButton(
-                            icon=ft.Icons.FOLDER_OPEN,
-                            tooltip="Open folder in Explorer",
-                            on_click=lambda _e: self._openProjectFolder(),
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.PUBLIC,
-                            tooltip="Open Git repo in browser",
-                            on_click=lambda _e: self._openProjectRemote(),
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.SETTINGS,
-                            tooltip="Project settings",
-                            on_click=lambda _e: self._editSettings(),
-                        ),
-                        ft.IconButton(
-                            icon=ft.Icons.DELETE_OUTLINE,
-                            tooltip="Remove from Syncher",
-                            icon_color=ft.Colors.RED_400,
-                            on_click=lambda _e: self._removeProject(),
-                        ),
-                    ],
-                    wrap=True,
-                    spacing=0,
-                    run_spacing=0,
+                ft.IconButton(
+                    icon=ft.Icons.PUBLIC,
+                    tooltip="Open Git repo in browser",
+                    on_click=lambda _: self._openProjectRemote(),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.SETTINGS,
+                    tooltip="Project settings",
+                    on_click=lambda _: self._editSettings(),
+                ),
+                ft.IconButton(
+                    icon=ft.Icons.DELETE_OUTLINE,
+                    tooltip="Remove from Syncher",
+                    icon_color=ft.Colors.RED_400,
+                    on_click=lambda _: self._removeProject(),
                 ),
             ],
-            spacing=0,
             tight=True,
+            spacing=0,
         )
-
         self.cancel_button = ft.OutlinedButton(
             "Cancel check", visible=False,
             on_click=lambda _: self.dashboard.cancel(self.project_id),
         )
-        actions = self.actions = ft.Row(
+        toolbar = ft.Row(
             [
-                ft.FilledButton("Refresh", icon=ft.Icons.REFRESH, on_click=lambda _e: self.reloadAsync()),
-                ft.OutlinedButton("Commit", icon=ft.Icons.COMMIT, on_click=lambda _e: self.doCommit()),
-                ft.OutlinedButton("Pull", icon=ft.Icons.DOWNLOAD, on_click=lambda _e: self.doPull()),
-                ft.OutlinedButton("Push", icon=ft.Icons.UPLOAD, on_click=lambda _e: self.doPush()),
+                ft.IconButton(
+                    icon=ft.Icons.ARROW_BACK,
+                    tooltip="Back",
+                    on_click=lambda _: self.on_back(),
+                ),
+                ft.Text(
+                    title, tooltip=title, size=20, weight=ft.FontWeight.BOLD,
+                    expand=True, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+                self.settings,
+                self.cancel_button,
             ],
-            wrap=True,
-            spacing=8,
+            spacing=4,
         )
-
-        self.settings = toolbar.controls[1]
-        # Placeholder until async status arrives (main calls reloadAsync).
-        self.header_status.controls = [
-            ft.Text("Loading status…", size=13, color=ft.Colors.ON_SURFACE_VARIANT)
-        ]
-        self.body.controls = [
-            ft.Text("Loading…", color=ft.Colors.ON_SURFACE_VARIANT)
-        ]
+        self.actions = ft.ResponsiveRow(spacing=8, run_spacing=4)
+        self._renderActions()
+        self.body.controls = [ft.Text("Loading status…", size=13)]
         return ft.Container(
             expand=True,
-            padding=12,
+            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
             content=ft.Column(
-                [
-                    toolbar,
-                    self.cancel_button,
-                    self.header_status,
-                    actions,
-                    ft.Divider(),
-                    self.body,
-                ],
+                [toolbar, self.actions, self.body],
+                spacing=8,
                 expand=True,
             ),
         )
+
+    def _renderActions(self) -> None:
+        """Keep the four actions in a stable order and fill the recommended one."""
+        status = self.status
+        retry = status is not None and status.unverified
+        suggested = status.suggested_action if status and not retry else None
+        buttons = []
+        for label, icon, handler, primary in (
+            ("Retry" if retry else "Refresh", ft.Icons.REFRESH, self.reloadAsync, retry),
+            ("Commit", ft.Icons.COMMIT, self.doCommit, suggested == SuggestedAction.COMMIT),
+            ("Pull", ft.Icons.DOWNLOAD, self.doPull, suggested == SuggestedAction.PULL),
+            ("Push", ft.Icons.UPLOAD, self.doPush, suggested == SuggestedAction.PUSH),
+        ):
+            button = ft.FilledButton if primary else ft.OutlinedButton
+            buttons.append(button(
+                label, icon=icon, col={"xs": 6, "sm": 3}, height=40,
+                on_click=lambda _, run=handler: run(),
+            ))
+        self.actions.controls = buttons
 
     # --------------------------------------------------------
     def reloadAsync(self, silent: bool = False) -> None:
@@ -178,7 +167,8 @@ class ProjectDetailView:
             return
 
         def loading(value):
-            self.actions.disabled = self.settings.disabled = self.body.disabled = value
+            self.actions.disabled = self.body.disabled = value
+            self.settings.visible = not value
             self.cancel_button.visible = value
 
         def done(status, branches):
@@ -204,47 +194,26 @@ class ProjectDetailView:
             self.body.controls.append(ft.Text("No data"))
             return
 
-        action = status.suggested_action
-        label, color = _ACTION_META.get(action, ("Check", ft.Colors.GREY_400))
-        self.header_status.controls = [
-            ft.Text(line, size=13, color=ft.Colors.ON_SURFACE_VARIANT)
-            for line in status.plainStatusLines()
-        ]
+        self._renderActions()
+        self._renderStatus(status)
+        self.body.controls.extend([self.header_status, ft.Divider(height=4)])
 
         if status.is_repo or status.cloud_commit:
-            self.body.controls.extend(activityRows(status, compact=False))
+            *working, local, cloud = activityRows(status, compact=False)
+            self.body.controls.extend(working)
+            local.col = cloud.col = {"xs": 12, "sm": 6}
+            self.body.controls.append(ft.ResponsiveRow([local, cloud], spacing=12, run_spacing=8))
             if status.cloud_checked:
                 self.body.controls.append(ft.Text(
                     "Cloud last checked " + status.formatTime(status.cloud_checked),
                     size=12, color=ft.Colors.ON_SURFACE_VARIANT,
                 ))
         if status.unverified:
-            for change in status.changes:
-                self.body.controls.append(self._fileRow(change.path, change.kind))
-            self.body.controls.append(ft.FilledButton("Retry", on_click=lambda _: self.reloadAsync()))
             if status.dirty:
                 self.body.controls.append(ft.Text(f"{len(status.changes)} uncommitted files"))
+            for change in status.changes:
+                self.body.controls.append(self._fileRow(change.path, change.kind))
             return
-
-        suggestion_row = ft.Container(
-            padding=12,
-            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
-            border_radius=8,
-            content=ft.Column(
-                [
-                    ft.Text("Suggested next step", size=12, color=ft.Colors.ON_SURFACE_VARIANT),
-                    ft.Text(label, size=18, weight=ft.FontWeight.BOLD, color=color),
-                    ft.Text(self._suggestionHint(status), size=13),
-                    ft.FilledButton(
-                        label,
-                        on_click=lambda _e: self._runSuggested(),
-                    ),
-                ],
-                spacing=6,
-                tight=True,
-            ),
-        )
-        self.body.controls.append(suggestion_row)
 
         self.body.controls.append(
             ft.Column(
@@ -537,65 +506,47 @@ class ProjectDetailView:
         noun = "path" if count == 1 else "paths"
         Dialogs.copyText(self.page, text, f"Copied {count} {noun}")
 
-    # --------------------------------------------------------
-    # Method: _suggestionHint
-    # Purpose: One-line explanation under the suggested action.
-    # --------------------------------------------------------
-    @staticmethod
-    def _suggestionHint(status: ProjectStatus) -> str:
-        if status.suggested_action == SuggestedAction.COMMIT:
-            if status.remote_empty:
-                count = len(status.changes)
-                if status.dirty and count:
-                    noun = "file" if count == 1 else "files"
-                    return (
-                        f"{count} {noun} on this computer — Git has no commits yet. "
-                        "Commit, then Push will create the branch."
-                    )
-                return (
-                    "Git has no commits yet — Commit, then Push will create the branch."
-                )
-            count = len(status.changes)
-            noun = "file" if count == 1 else "files"
-            return f"{count} {noun} changed on this computer — save them with Commit."
-        if status.suggested_action == SuggestedAction.PUSH:
-            if status.remote_empty or (status.upstream_missing and status.ahead == 0):
-                return (
-                    f"Git has no origin/{status.branch or '…'} yet — "
-                    "Push will create it."
-                )
-            noun = "commit" if status.ahead == 1 else "commits"
-            return (
-                f"This computer has {status.ahead} {noun} that Git does not have yet — "
-                "Push sends them."
-            )
-        if status.suggested_action == SuggestedAction.PULL:
+    def _renderStatus(self, status: ProjectStatus) -> None:
+        """Keep long branch names and errors inside the scrollable details."""
+        action = status.suggested_action
+        lines = status.plainStatusLines()
+        if status.unverified:
+            self.header_status.controls = [ft.Text(lines[0], size=13, color=ft.Colors.AMBER_400)]
+            return
+
+        extra = {
+            SuggestedAction.MERGE: self._openMergeHelp,
+            SuggestedAction.RESOLVE: self._openResolveHelp,
+            SuggestedAction.NOT_A_REPO: self._editSettings,
+        }.get(action)
+        controls = []
+        if extra:
+            label, _ = _ACTION_META[action]
+            controls.append(ft.FilledButton(label, on_click=lambda _: extra()))
+
+        hints = {
+            SuggestedAction.COMMIT: "Commit to save your changes locally.",
+            SuggestedAction.PULL: "Pull to download the latest changes.",
+            SuggestedAction.PUSH: "Push to send your commits to Git.",
+            SuggestedAction.MERGE: "Merge to review how to combine the two branches.",
+            SuggestedAction.RESOLVE: "Resolve to review your options.",
+            SuggestedAction.NOT_A_REPO: "Initialize Git in project settings.",
+            SuggestedAction.MISSING_PATH: "Check the folder path in project settings.",
+            SuggestedAction.UNKNOWN: "Check project settings or refresh to try again.",
+        }
+        if action == SuggestedAction.PULL:
             noun = "commit" if status.behind == 1 else "commits"
-            return (
-                f"Git has {status.behind} {noun} this computer does not have yet — "
-                "Pull downloads them."
-            )
-        if status.suggested_action == SuggestedAction.MERGE:
-            compared = status.comparedGitBranch() or "Git"
-            local = status.branch or "this computer"
-            return (
-                f"This computer ({local}) and Git ({compared}) differ — "
-                "Merge lets you pick which way to combine them."
-            )
-        if status.suggested_action == SuggestedAction.RESOLVE:
-            if status.ahead and status.behind:
-                return (
-                    "This computer and Git both have new commits — they differ. "
-                    "Best next step: Make this computer match Git (throws away local commits)."
-                )
-            return "Conflicts or mixed state — make this computer match Git, or pick a file choice."
-        if status.suggested_action == SuggestedAction.SYNCED:
-            return "This computer and Git are in sync."
-        if status.suggested_action == SuggestedAction.NOT_A_REPO:
-            return "Initialize Git from project settings."
-        if status.suggested_action == SuggestedAction.MISSING_PATH:
-            return "The folder path no longer exists."
-        return "Open settings or refresh after fixing the issue."
+            lines = [f"{status.behind} new {noun} available from Git"]
+            if status.branch:
+                lines.insert(0, status.branch)
+        controls.append(ft.Text(" · ".join(lines), size=14, weight=ft.FontWeight.W_500))
+        hint = hints.get(action)
+        explains_first_push = status.remote_empty and action in (
+            SuggestedAction.COMMIT, SuggestedAction.PUSH,
+        )
+        if hint and not explains_first_push:
+            controls.append(ft.Text(hint, size=13, color=ft.Colors.ON_SURFACE_VARIANT))
+        self.header_status.controls = controls
 
     # --------------------------------------------------------
     # Method: _fileRow
@@ -673,27 +624,6 @@ class ProjectDetailView:
         if kind != FileChangeKind.UNKNOWN:
             bits.append(kind.value)
         return " · ".join(bits) if bits else kind.value
-
-    # --------------------------------------------------------
-    # Method: _runSuggested
-    # Purpose: Execute the card's suggested primary action.
-    # --------------------------------------------------------
-    def _runSuggested(self) -> None:
-        if self.status is None:
-            return
-        mapping = {
-            SuggestedAction.COMMIT: self.doCommit,
-            SuggestedAction.PUSH: self.doPush,
-            SuggestedAction.PULL: self.doPull,
-            SuggestedAction.MERGE: self._openMergeHelp,
-            SuggestedAction.RESOLVE: self._openResolveHelp,
-            SuggestedAction.NOT_A_REPO: self._editSettings,
-        }
-        handler = mapping.get(self.status.suggested_action)
-        if handler:
-            handler()
-        else:
-            Dialogs.showSnack(self.page, "Nothing to do — already synced.")
 
     # --------------------------------------------------------
     # Method: _openMergeHelp

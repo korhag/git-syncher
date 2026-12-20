@@ -5,6 +5,13 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.28.1] - 2026-12-20
+
+### Fixed
+
+- Project actions stay visible on small screens, with the recommended action highlighted. Local and cloud commits sit side by side when space allows.
+- Pull and other destructive confirmations now fit short windows and keep their buttons visible while you scroll.
+
 ## [1.28.0] - 2026-12-19
 
 ### Added

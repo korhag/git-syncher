@@ -108,7 +108,8 @@ class Dialogs:
         on_cancel: Optional[Callable[[], None]] = None,
     ) -> None:
         checkbox = ft.Checkbox(label="I understand this cannot be undone", value=False)
-        error_text = ft.Text("", color=ft.Colors.RED_400, size=12)
+        error_text = ft.Text("Please confirm with the checkbox first.",
+                             color=ft.Colors.RED_400, size=12, visible=False)
 
         def handle_cancel(_e: ft.ControlEvent) -> None:
             page.pop_dialog()
@@ -117,7 +118,7 @@ class Dialogs:
 
         def handle_confirm(_e: ft.ControlEvent) -> None:
             if not checkbox.value:
-                error_text.value = "Please confirm with the checkbox first."
+                error_text.visible = True
                 page.update()
                 return
             page.pop_dialog()
@@ -126,7 +127,10 @@ class Dialogs:
         dialog = ft.AlertDialog(
             modal=True,
             scrollable=True,
-            title=ft.Text(title),
+            title=ft.Text(title, size=18, weight=ft.FontWeight.W_600),
+            inset_padding=ft.Padding.all(12),
+            title_padding=ft.Padding(left=18, top=16, right=18, bottom=0),
+            content_padding=ft.Padding.symmetric(horizontal=18, vertical=10),
             content=ft.Column(
                 [
                     ft.Text(message, size=13, selectable=True),
@@ -134,9 +138,8 @@ class Dialogs:
                     error_text,
                 ],
                 tight=True,
-                scroll=ft.ScrollMode.AUTO,
+                spacing=6,
                 width=dialogWidth(page, preferred=520),
-                height=dialogHeight(page, preferred=360),
             ),
             actions=[
                 ft.TextButton("Cancel", on_click=handle_cancel),
