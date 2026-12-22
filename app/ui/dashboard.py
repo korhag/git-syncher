@@ -11,7 +11,7 @@ import flet as ft
 
 from app.core import refresh
 from app.core.actions import ActionChoice, ActionId, ActionOutcome
-from app.core.folder_picker import expandFolderPath, pickDirectory
+from app.core.folder_picker import expandFolderPath
 from app.core.git_service import GitService
 from app.core.os_open import openFolderInExplorer, openRemoteInBrowser
 from app.core.store import VaultStore
@@ -21,6 +21,7 @@ from app.models.project import ProjectConfig, ProjectStatus, SuggestedAction
 from app.ui.activity import activityRows
 from app.ui.busy import BusyOverlay
 from app.ui.dialogs import Dialogs
+from app.ui.folder_picker import FolderPicker
 from app.ui.layout import dialogHeight, dialogWidth
 from app import __version__
 
@@ -1391,7 +1392,14 @@ class DashboardView:
                 ]
             branch_field.value = name
 
-        def apply_selected_path(selected: str) -> None:
+        def clone_error(path: str) -> str:
+            if self.git.isRepo(path):
+                return "Already inside a Git repo. Choose an empty folder outside it."
+            if not self.git.isEmptyDirectory(path):
+                return "Choose an empty folder to clone into."
+            return ""
+
+        def apply_selected_path(selected: str, *, checked=False) -> None:
             selected = expandFolderPath(selected)
             if not selected:
                 return
@@ -1402,13 +1410,9 @@ class DashboardView:
                 )
             if from_git["value"]:
                 init_checkbox.visible = False
-                if self.git.isRepo(selected):
-                    set_error(
-                        "This folder is already a Git repo. "
-                        "Use the This computer tab, or pick an empty folder."
-                    )
-                elif not self.git.isEmptyDirectory(selected):
-                    set_error("Choose an empty folder to clone into.")
+                error = "" if checked else clone_error(selected)
+                if error:
+                    set_error(error)
                 else:
                     clear_note()
                     note_existing_if_any()
@@ -1440,27 +1444,46 @@ class DashboardView:
             note_existing_if_any()
             self.page.update()
 
-        def commit_typed_path(_e: ft.ControlEvent) -> None:
+        picker: FolderPicker | None = None
+        pending_blur: asyncio.TimerHandle | None = None
+
+        def cancel_blur() -> None:
+            nonlocal pending_blur
+            if pending_blur:
+                pending_blur.cancel()
+                pending_blur = None
+
+        def commit_typed_path(_e=None) -> None:
+            cancel_blur()
             raw = (path_field.value or "").strip()
-            if not raw:
+            if not raw or (picker and not picker.closed):
                 return
             apply_selected_path(raw)
 
-        path_field.on_blur = commit_typed_path
+        def path_blur(_e):
+            nonlocal pending_blur
+            # Flutter can deliver blur before the adjacent Browse click.
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                commit_typed_path()
+                return
+            cancel_blur()
+            pending_blur = loop.call_later(0.15, commit_typed_path)
+
+        path_field.on_blur = path_blur
         path_field.on_submit = commit_typed_path
 
         def pick_folder(_e: ft.ControlEvent) -> None:
-            selected, error = pickDirectory(
-                title="Select project folder",
-                initial_directory=(path_field.value or "").strip(),
+            nonlocal picker
+            if picker and not picker.closed:
+                return
+            cancel_blur()
+            picker = FolderPicker(
+                self.page, lambda path: apply_selected_path(path, checked=True),
+                browse_button, clone_error if from_git["value"] else None,
             )
-            if error:
-                set_error(error)
-                self.page.update()
-                return
-            if not selected:
-                return
-            apply_selected_path(selected)
+            picker.show(path_field.value or "")
 
         def refresh_branches(_e: ft.ControlEvent) -> None:
             path = expandFolderPath(path_field.value or "")
@@ -1540,12 +1563,15 @@ class DashboardView:
             self.busy.runOrSnack("Loading branches…", work, on_done=done)
 
         def close() -> None:
+            cancel_blur()
             self.page.pop_dialog()
 
         save_button = ft.FilledButton("Save")
         save_busy_note = "Another operation was running. Try Save again."
 
         def save(_e: ft.ControlEvent) -> None:
+            if pending_blur:
+                commit_typed_path()
             if self.busy.busy:
                 set_info(save_busy_note)
                 self.page.update()
@@ -1572,15 +1598,9 @@ class DashboardView:
                     set_error("Enter a remote URL.")
                     self.page.update()
                     return
-                if self.git.isRepo(path):
-                    set_error(
-                        "This folder is already a Git repo. "
-                        "Use the This computer tab instead."
-                    )
-                    self.page.update()
-                    return
-                if not self.git.isEmptyDirectory(path):
-                    set_error("Choose an empty folder to clone into.")
+                error = clone_error(path)
+                if error:
+                    set_error(error)
                     self.page.update()
                     return
                 branch_value = (branch_field.value or "").strip()

@@ -5,6 +5,17 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.30.0] - 2026-12-22
+
+### Added
+
+- Browse project folders inside Git Syncher on Windows, macOS and Linux. Resize or expand the picker, filter folders, paste a path or create a new folder.
+- Click once to select a folder or double-click to open it. Check the full path before confirming.
+
+### Fixed
+
+- Switching back to Git Syncher brings the picker back with it. Cancel or press Escape to return to the project form even while a slow drive loads.
+
 ## [1.29.0] - 2026-12-20
 
 ### Added

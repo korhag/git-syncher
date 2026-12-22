@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterator
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import flet as ft
 import pytest
 
 from app.core.actions import ActionOutcome
+from app.core.git_service import GitService
 from app.models.project import ProjectConfig
 from app.ui.dashboard import DashboardView
 
@@ -151,3 +153,86 @@ def test_initialization_visibility_follows_mode_and_selected_folder(dashboard, t
     )
     edit = open_dialog(dashboard, existing=project)
     assert all(not isinstance(c, ft.Checkbox) for c in visible_controls(edit))
+
+
+def browse(dashboard, dialog):
+    button = next(c for c in visible_controls(dialog) if c.tooltip == "Browse for a folder")
+    button.on_click(None)
+    return dashboard.page.show_dialog.call_args.args[0].on_dismiss.__self__
+
+
+@pytest.mark.parametrize("editing", [False, True])
+def test_browse_cancel_then_confirm_once(dashboard, tmp_path, editing, monkeypatch):
+    monkeypatch.setattr(ft.KeyboardListener, "focus", AsyncMock())
+    target = tmp_path / "MyNotes"
+    target.mkdir()
+    project = ProjectConfig(id="p", path=str(tmp_path), name="Draft", default_branch="main")
+    dialog = open_dialog(dashboard, project if editing else None)
+    field = folder_field(dialog)
+    field.value = f'"{tmp_path}"'
+    name = next(c for c in visible_controls(dialog) if getattr(c, "label", "") == "Display name")
+    name.value = "Draft"
+
+    async def run():
+        field.on_blur(None)
+        picker = browse(dashboard, dialog)
+        await picker.task
+        assert picker.current == tmp_path
+        picker.cancel()
+        assert field.value == f'"{tmp_path}"' and name.value == "Draft"
+        dashboard.git.isRepo.assert_not_called()
+        picker = browse(dashboard, dialog)
+        await picker.task
+        row = picker.listing.controls[0]
+        await row.on_tap(SimpleNamespace(control=row))
+        assert field.value == f'"{tmp_path}"'
+        picker.confirm.on_click(None)
+        await picker.task
+        assert field.value == str(target) and name.value == "Draft"
+        dashboard.git.isRepo.assert_called_once_with(str(target))
+        dashboard.store.addProject.assert_not_called()
+        dashboard.busy.runOrSnack.assert_not_called()
+
+    asyncio.run(run())
+
+
+def test_clone_picker_rejects_hidden_files_and_creates_empty_folder(dashboard, tmp_path, monkeypatch):
+    monkeypatch.setattr(ft.TextField, "focus", AsyncMock())
+    dashboard.git.isEmptyDirectory.side_effect = GitService.isEmptyDirectory
+    (tmp_path / ".hidden").touch()
+    dialog = open_dialog(dashboard)
+    field = folder_field(dialog)
+    tabs = next(c for c in visible_controls(dialog) if isinstance(c, ft.Tabs))
+    tabs.selected_index = 1
+    tabs.on_change(SimpleNamespace(control=tabs))
+    field.value = str(tmp_path)
+
+    async def run():
+        p = browse(dashboard, dialog)
+        await p.task
+        p.confirm.on_click(None)
+        await p.task
+        assert "empty folder" in p.status.value and not p.closed
+        await p.new_label.on_click(None)
+        p.name.value = "Clone"
+        p.name.on_submit(None)
+        await p.task
+        await p.task
+        assert p.current == tmp_path / "Clone"
+        dashboard.git.isRepo.return_value = True
+        p.confirm.on_click(None)
+        await p.task
+        assert "Git repo" in p.status.value and not p.closed
+        p.cancel()
+        assert field.value == str(tmp_path) and (tmp_path / "Clone").is_dir()
+        dashboard.git.isRepo.return_value = False
+        p = browse(dashboard, dialog)
+        await p.task
+        p._select(tmp_path / "Clone")
+        p.confirm.on_click(None)
+        await p.task
+        assert field.value == str(tmp_path / "Clone")
+        dashboard.git.cloneRepo.assert_not_called()
+        assert tabs.selected_index == 1
+
+    asyncio.run(run())

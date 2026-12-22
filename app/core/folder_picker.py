@@ -1,177 +1,77 @@
+"""Local filesystem operations for the project folder browser."""
 from __future__ import annotations
 
-import shutil
-import subprocess
+import os
 import sys
 from pathlib import Path
-from typing import Optional
 
 
-# ------------------------------------------------------------
-# Function: expandFolderPath
-# Purpose: Expand ~ and strip quotes so typed paths work.
-# ------------------------------------------------------------
 def expandFolderPath(raw: str) -> str:
-    text = (raw or "").strip().strip('"').strip("'")
+    text = (raw or "").strip()
+    if len(text) >= 2 and text[0] in ("'", '"') and text[-1] == text[0]:
+        text = text[1:-1]
     if not text:
         return ""
-    return str(Path(text).expanduser())
-
-
-# ------------------------------------------------------------
-# Function: _runDialog
-# Purpose: Run a GUI picker. Returns (path, launched).
-#          launched is False if the binary could not start.
-# ------------------------------------------------------------
-def _runDialog(command: list[str], timeout_seconds: int = 600) -> tuple[Optional[str], bool]:
     try:
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-        )
-    except FileNotFoundError:
-        return None, False
-    except (OSError, subprocess.TimeoutExpired):
-        return None, False
-    if result.returncode != 0:
-        return None, True
-    lines = (result.stdout or "").strip().splitlines()
-    if not lines:
-        return None, True
-    chosen = lines[-1].strip()
-    return (chosen or None), True
+        return str(Path(text).expanduser())
+    except RuntimeError:
+        return text  # Unknown ~user. Let the caller report an invalid location.
 
 
-# ------------------------------------------------------------
-# Function: _pickLinux
-# Purpose: Zenity / kdialog / yad (Flet FilePicker needs Zenity
-#          too, but Flutter often fails under VNC).
-# ------------------------------------------------------------
-def _pickLinux(title: str, initial_directory: str) -> tuple[Optional[str], bool]:
-    start = expandFolderPath(initial_directory)
-    if shutil.which("zenity"):
-        command = [
-            "zenity",
-            "--file-selection",
-            "--directory",
-            f"--title={title}",
-        ]
-        if start:
-            command.append(f"--filename={start.rstrip('/')}/")
-        return _runDialog(command)
-    if shutil.which("kdialog"):
-        return _runDialog(
-            ["kdialog", "--getexistingdirectory", start or str(Path.home())]
-        )
-    if shutil.which("yad"):
-        return _runDialog(
-            ["yad", "--file-selection", "--directory", f"--title={title}"]
-        )
-    return None, False
+def folderPath(raw: str, parent: Path | None = None) -> Path:
+    value = expandFolderPath(raw)
+    if not value:
+        raise ValueError("Enter a folder path.")
+    return Path(os.path.abspath((parent or Path.cwd()) / value))
 
 
-# ------------------------------------------------------------
-# Function: _pickMac
-# Purpose: Native choose-folder dialog via osascript.
-# ------------------------------------------------------------
-def _pickMac(title: str) -> tuple[Optional[str], bool]:
-    safe_title = title.replace('"', "")
-    script = f'POSIX path of (choose folder with prompt "{safe_title}")'
-    return _runDialog(["osascript", "-e", script])
+def listFolders(path: Path) -> list[Path]:
+    folders = []
+    with os.scandir(path) as entries:
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    folders.append(Path(entry.path))
+            except OSError:
+                # A broken link or inaccessible child shouldn't hide its siblings.
+                continue
+    return sorted(folders, key=lambda item: item.name.casefold())
 
 
-# ------------------------------------------------------------
-# Function: _pickWindows
-# Purpose: WinForms folder browser (STA).
-# ------------------------------------------------------------
-def _pickWindows(title: str) -> tuple[Optional[str], bool]:
-    safe_title = title.replace("'", "")
-    script = (
-        "Add-Type -AssemblyName System.Windows.Forms; "
-        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
-        f"$d.Description = '{safe_title}'; "
-        "$d.ShowNewFolderButton = $true; "
-        "if ($d.ShowDialog() -eq 'OK') { $d.SelectedPath }"
-    )
-    return _runDialog(
-        ["powershell", "-NoProfile", "-STA", "-Command", script]
-    )
-
-
-# ------------------------------------------------------------
-# Function: _pickTkinter
-# Purpose: Tcl/Tk directory dialog when other tools are missing.
-# ------------------------------------------------------------
-def _pickTkinter(title: str, initial_directory: str) -> tuple[Optional[str], bool]:
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-    except Exception:
-        return None, False
-    start = expandFolderPath(initial_directory)
-    root = tk.Tk()
-    root.withdraw()
-    try:
-        root.wm_attributes("-topmost", 1)
-    except Exception:
-        pass
-    try:
-        chosen = filedialog.askdirectory(
-            parent=root,
-            title=title,
-            initialdir=start or None,
-            mustexist=True,
-        )
-    except Exception:
-        return None, False
-    finally:
-        try:
-            root.destroy()
-        except Exception:
-            pass
-    return (chosen or None), True
-
-
-# ------------------------------------------------------------
-# Function: pickerHelpMessage
-# Purpose: What to show when Browse cannot open a dialog.
-# ------------------------------------------------------------
-def pickerHelpMessage() -> str:
-    if sys.platform.startswith("linux"):
-        return (
-            "Browse needs a folder dialog (install with: sudo apt install zenity). "
-            "You can type the folder path instead."
-        )
-    return "Browse could not open a folder dialog. Type the folder path instead."
-
-
-# ------------------------------------------------------------
-# Function: pickDirectory
-# Purpose: Show a native folder picker. Returns (path, error).
-#          Success: (path, None). Cancel: (None, None).
-#          No dialog available: (None, help text).
-# ------------------------------------------------------------
-def pickDirectory(
-    title: str = "Select folder",
-    initial_directory: str = "",
-) -> tuple[Optional[str], Optional[str]]:
+def folderPlaces() -> list[Path]:
+    home = Path.home()
     if sys.platform == "win32":
-        chosen, shown = _pickWindows(title)
-        if not shown:
-            chosen, shown = _pickTkinter(title, initial_directory)
-    elif sys.platform == "darwin":
-        chosen, shown = _pickMac(title)
-        if not shown:
-            chosen, shown = _pickTkinter(title, initial_directory)
-    else:
-        chosen, shown = _pickLinux(title, initial_directory)
-        if not shown:
-            chosen, shown = _pickTkinter(title, initial_directory)
+        if hasattr(os, "listdrives"):
+            drives = os.listdrives()
+        else:  # Python 3.10 and 3.11. Avoid probing unavailable network shares.
+            import ctypes
 
-    if chosen:
-        return expandFolderPath(chosen), None
-    if shown:
-        return None, None
-    return None, pickerHelpMessage()
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            drives = [f"{chr(65 + i)}:/" for i in range(26) if mask & (1 << i)]
+        return [home, *map(Path, drives)]
+
+    places = [home, Path("/")]
+    roots = [Path("/Volumes")] if sys.platform == "darwin" else [
+        Path("/mnt"), Path("/media"), Path("/run/media") / home.name,
+    ]
+    for root in roots:
+        try:
+            places.extend(listFolders(root))
+        except OSError:
+            continue
+    return list(dict.fromkeys(places))
+
+
+def createFolder(parent: Path, name: str) -> Path:
+    name = name.strip()
+    if not name or name in (".", "..") or "/" in name or "\\" in name or Path(name).drive:
+        raise ValueError("Enter a single folder name without a path.")
+    child = parent / name
+    child.mkdir()
+    return child
+
+
+def checkFolder(path: Path) -> None:
+    # Recheck at confirmation in case a drive disconnected during browsing.
+    with os.scandir(path) as entries:
+        next(entries, None)
