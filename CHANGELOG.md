@@ -5,6 +5,14 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.0] - 2026-12-23
+
+### Added
+
+- Manage projects from a Linux terminal with GitSynch. Create, clone or register repositories, review files, switch branches and pull fast-forward updates.
+- Preview commit messages from each project's changelog and confirm commits and pushes separately.
+- Enter GitHub tokens at a hidden prompt and reuse them through a separate in-memory cache for up to 24 hours.
+
 ## [1.30.0] - 2026-12-22
 
 ### Added

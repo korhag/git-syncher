@@ -5,6 +5,12 @@ add folders, store per-project credentials in an encrypted vault, refresh all
 statuses automatically or on demand, and resolve push/pull problems with guided choices
 instead of raw Git error messages.
 
+## Terminal version
+
+On Linux servers, run `python3 console/gitsynch.py` from this checkout with Python 3.11+ and Git. The [console guide](console/README.md) explains how to install the `gitsynch` shortcut, select projects and push or pull. The console has its own local project list and temporary GitHub credential cache. It leaves the desktop vault untouched.
+
+The instructions below cover the desktop app.
+
 ## Requirements
 
 - Python 3.11+ (install will refuse 3.9/3.10 — those can only get Flet 0.28, which cannot start this app)
