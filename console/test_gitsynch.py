@@ -114,7 +114,18 @@ class Console(unittest.TestCase):
             credential("approve", "username=example\npassword=fake-test-value\n").check_returncode()
             self.assertIn("password=fake-test-value", credential("fill").stdout)
             self.assertNotEqual(credential("fill", target=url+"other").returncode, 0)
+            vault = self.home / ".local/share/gitsynch/credentials"
+            if vault.exists():
+                saved, = vault.iterdir()
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+                self.assertNotIn(b"fake-test-value", saved.read_bytes())
+                subprocess.run(["git", "credential-cache", "--socket=" +
+                                str(self.home / ".cache/gitsynch/credentials.sock"), "exit"],
+                               env=env, check=True)
+                self.assertIn("password=fake-test-value", credential("fill").stdout)
+                self.assertNotEqual(credential("fill", target=url+"other").returncode, 0)
             self.cli("forget", "demo")
+            self.assertFalse(vault.exists() and list(vault.iterdir()))
             self.assertNotEqual(credential("fill").returncode, 0)
         finally:
             subprocess.run(["git", "credential-cache", "--socket=" +

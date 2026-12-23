@@ -7,7 +7,7 @@ instead of raw Git error messages.
 
 ## Terminal version
 
-On Linux servers, run `python3 console/gitsynch.py` from this checkout with Python 3.11+ and Git. The [console guide](console/README.md) explains how to install the `gitsynch` shortcut, select projects and push or pull. The console has its own local project list and temporary GitHub credential cache. It leaves the desktop vault untouched.
+On Linux servers, run `python3 console/gitsynch.py` from this checkout with Python 3.11+ and Git. The [console guide](console/README.md) explains how to install the `gitsynch` shortcut, select projects and push or pull. The console has its own local project list and encrypted GitHub sign-ins on supported Linux systems. It leaves the desktop vault untouched.
 
 The instructions below cover the desktop app.
 

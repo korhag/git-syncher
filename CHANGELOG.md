@@ -5,6 +5,16 @@ All notable changes to Git Syncher will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.32.0] - 2026-12-23
+
+### Added
+
+- GitSynch for Linux now remembers GitHub usernames and tokens across restarts using encrypted storage tied to your Linux account on supported systems.
+
+### Changed
+
+- Forget GitHub PAT clears both the encrypted login and the temporary cache for the selected origin.
+
 ## [1.31.0] - 2026-12-23
 
 ### Added

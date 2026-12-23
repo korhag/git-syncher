@@ -22,7 +22,9 @@ def github_options():
     directory = Path.home() / ".cache/gitsynch"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     socket = shlex.quote(str(directory / "credentials.sock"))
-    return ["-c", "credential.helper=", "-c", f"credential.helper=cache --timeout=86400 --socket={socket}",
+    helper = shlex.quote(str(Path(__file__).resolve().with_name("github_credentials.py")))
+    return ["-c", "credential.helper=", "-c", f"credential.helper=!{helper}",
+            "-c", f"credential.helper=cache --timeout=86400 --socket={socket}",
             "-c", "credential.useHttpPath=true"]
 
 
@@ -36,7 +38,7 @@ def forget(repo):
         if github_url(url):
             subprocess.run(["git", *github_options(), "credential", "reject"],
                            input=f"url={url}\n\n", text=True, check=True)
-    print("Cleared any GitSynch token cached for this GitHub origin.")
+    print("Requested removal of the saved and cached GitHub login for this origin.")
 
 
 def git(repo, *args, live=False, optional=False):
